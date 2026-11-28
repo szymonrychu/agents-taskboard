@@ -10,6 +10,8 @@ from test_api_tasks import S1, TASKS, agent
 
 from agents_taskboard.projects import ProjectLookup
 
+pytestmark = pytest.mark.critical
+
 ORCH = "http://orch.test"
 PROJECTS = {"default": False, "a": False, "b": False, "c": False, "old": True}
 UNKNOWN = "T-999999"

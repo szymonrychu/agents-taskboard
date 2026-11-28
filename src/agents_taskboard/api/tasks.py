@@ -90,7 +90,7 @@ def _resolve_assignee(body: TaskCreate | TaskPatch, actor: Actor) -> tuple[bool,
     return "assignee_session" in body.model_fields_set, body.assignee_session
 
 
-def build_router(actor_dep: Callable[..., Actor]) -> APIRouter:
+def build_router(actor_dep: Callable[..., Actor]) -> APIRouter:  # noqa: C901, PLR0915
     router = APIRouter()
     ActorDep = Annotated[Actor, Depends(actor_dep)]
 
@@ -192,7 +192,7 @@ def build_router(actor_dep: Callable[..., Actor]) -> APIRouter:
         return await load_one(request, actor, task_id_of(key), window)
 
     @router.patch("/tasks/{key}")
-    async def patch_task(
+    async def patch_task(  # noqa: C901, PLR0912
         key: str, body: TaskPatch, request: Request, actor: ActorDep
     ) -> dict[str, Any]:
         task_id = task_id_of(key)

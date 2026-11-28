@@ -16,7 +16,7 @@ from agents_taskboard.db import tasks as tasks_repo
 from agents_taskboard.db.tasks import task_key
 
 
-def build_approval_router(
+def build_approval_router(  # noqa: C901
     actor_dep: Callable[..., Actor], *, answerable: bool = False
 ) -> APIRouter:
     """`answerable` marks the user listeners, which carry the batch answer route."""

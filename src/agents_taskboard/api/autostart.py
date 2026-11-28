@@ -84,7 +84,7 @@ def settings_view(found: settings_repo.AutostartSettings) -> dict[str, Any]:
     }
 
 
-def build_autostart_router(actor_dep: Callable[..., Actor], *, user_routes: bool) -> APIRouter:
+def build_autostart_router(actor_dep: Callable[..., Actor], *, user_routes: bool) -> APIRouter:  # noqa: C901
     router = APIRouter()
     ActorDep = Annotated[Actor, Depends(actor_dep)]
 

@@ -267,7 +267,7 @@ async def _insert_version(
     return version_json(await cur.fetchone())
 
 
-async def create_spec(
+async def create_spec(  # noqa: C901
     conn: psycopg.AsyncConnection,
     actor: Actor,
     *,
@@ -713,7 +713,7 @@ async def approve_on_last_answer(
     return True
 
 
-async def patch_spec(
+async def patch_spec(  # noqa: C901, PLR0912
     conn: psycopg.AsyncConnection,
     actor: Actor,
     spec_id: int,

@@ -39,7 +39,14 @@ packages = ["src/agents_taskboard"]
 pythonpath = ["src", "tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-addopts = "-q"
+addopts = "-q --strict-markers"
+markers = [
+    "unit: fast tests with no external services",
+    "integration: tests that need a real service such as Postgres",
+    "e2e: end-to-end tests across services",
+    "live: tests that need a live external system",
+    "critical: guards a user-visible flow, data integrity or security; the fast lane",
+]
 
 [tool.ruff]
 line-length = 100
@@ -47,3 +54,7 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
+extend-select = ["C90", "PLR0911", "PLR0912", "PLR0915", "RET", "ERA"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10

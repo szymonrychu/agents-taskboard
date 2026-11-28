@@ -238,7 +238,7 @@ async def _sleep(seconds: float, wake: asyncio.Event, stop: asyncio.Event) -> No
             w.cancel()
 
 
-async def run_notifier(
+async def run_notifier(  # noqa: C901, PLR0915
     settings: Settings,
     pool: AsyncConnectionPool,
     client: OrchestratorClient,

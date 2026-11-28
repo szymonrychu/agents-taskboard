@@ -183,7 +183,7 @@ async def _drop_unapproved(conn, start: SpecStart, from_status: str) -> bool:
     return True
 
 
-async def _dispatch_start(
+async def _dispatch_start(  # noqa: PLR0911
     pool: AsyncConnectionPool,
     client: OrchestratorClient,
     start: SpecStart,
@@ -292,7 +292,7 @@ async def _fail_no_preset(pool: AsyncConnectionPool, head: SpecStart) -> bool:
     return True
 
 
-async def _serve_project(
+async def _serve_project(  # noqa: C901, PLR0911
     pool: AsyncConnectionPool,
     client: OrchestratorClient,
     presets: PresetLookup,
