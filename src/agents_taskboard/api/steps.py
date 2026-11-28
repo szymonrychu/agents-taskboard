@@ -56,7 +56,7 @@ def step_errors(key: str, version_field: str = "current_steps_version") -> Itera
         raise ApiError(422, "invalid_request", str(exc)) from None
 
 
-def build_steps_router(actor_dep: Callable[..., Actor]) -> APIRouter:
+def build_steps_router(actor_dep: Callable[..., Actor]) -> APIRouter:  # noqa: C901
     router = APIRouter()
     ActorDep = Annotated[Actor, Depends(actor_dep)]
 

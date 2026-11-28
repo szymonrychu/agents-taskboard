@@ -2,6 +2,12 @@
 
 Lessons that outlive a session. Newest first.
 
+## 2026-11-28 - tests and lint trim (S-99 step 13)
+
+- Deleted config, structure and docs tests (test_settings, test_readme_api, test_chart, and test_ci_workflow down to the chart-version.sh script test, now `test_chart_version_script.py`) and the next_version script and its test; the release job calls `next-version` of agents-common pinned to its release tag. The chart render test task and CI step are gone; `lint:chart` stays.
+- Markers unit, integration, e2e, live, critical are registered with `--strict-markers`; critical covers decisions, answer concurrency, migrations, relay scope, the notifier and task routes. `mise run test:critical` and the CI job `test-critical` run only those.
+- Ruff adds C90, PLR0911, PLR0912, PLR0915, RET, ERA (max-complexity 10); the 22 existing complexity hits are baselined with 15 `noqa` lines, RET/ERA had none. No new complexity noqa; remove baseline ones when touching those functions.
+
 ## 2026-11-12 - external-changes route and linked notices (research-mindmaps task 12)
 
 - "Listening to a task" means the assignee session plus the label audience (live sessions sharing a task label in the task's project, plus superleaders, via `SessionLookup`), minus the `actor_session`. The assignee is added without a liveness check: a dead session answers 404 at send time and the notice ends. A task with no labels has no audience beyond the assignee (the lookup is label-keyed).

@@ -15,7 +15,7 @@ from agents_taskboard.db import decisions as repo
 from agents_taskboard.db import tasks as tasks_repo
 
 
-def build_router(actor_dep: Callable[..., Actor], *, answerable: bool = False) -> APIRouter:
+def build_router(actor_dep: Callable[..., Actor], *, answerable: bool = False) -> APIRouter:  # noqa: C901
     router = APIRouter()
     ActorDep = Annotated[Actor, Depends(actor_dep)]
 

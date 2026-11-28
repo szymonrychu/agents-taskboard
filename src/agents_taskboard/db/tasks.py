@@ -171,7 +171,7 @@ async def _lock_plan_of(conn: psycopg.AsyncConnection, task_id: int) -> None:
         await conn.execute("SELECT 1 FROM specs WHERE id = %s FOR UPDATE", (row[0],))
 
 
-async def patch_task(
+async def patch_task(  # noqa: C901, PLR0912
     conn: psycopg.AsyncConnection,
     actor: Actor,
     task_id: int,
@@ -315,7 +315,7 @@ def decode_cursor(cursor: str) -> tuple[bool, int]:
 _OPEN_DECISION = "EXISTS (SELECT 1 FROM decisions d WHERE d.task_id = t.id AND d.status = 'open')"
 
 
-async def list_task_ids(
+async def list_task_ids(  # noqa: C901
     conn: psycopg.AsyncConnection,
     actor: Actor,
     *,

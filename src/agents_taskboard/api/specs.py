@@ -50,7 +50,7 @@ def spec_url(public: str, key: str) -> str:
 
 
 @contextmanager
-def repo_errors(key: str) -> Iterator[None]:
+def repo_errors(key: str) -> Iterator[None]:  # noqa: C901
     """Map repository errors to API errors."""
     try:
         yield
@@ -101,7 +101,7 @@ def require_user_or_superleader(actor: Actor, what: str) -> None:
         raise ApiError(403, "superleader_only", f"only the user or a superleader {what}")
 
 
-def build_spec_router(actor_dep: Callable[..., Actor], *, user_routes: bool) -> APIRouter:
+def build_spec_router(actor_dep: Callable[..., Actor], *, user_routes: bool) -> APIRouter:  # noqa: C901, PLR0915
     router = APIRouter()
     ActorDep = Annotated[Actor, Depends(actor_dep)]
 
