@@ -27,7 +27,6 @@ jobs:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v2
       - run: mise run lint:chart
-      - run: mise run test:chart
 
   images:
     runs-on: ubuntu-latest

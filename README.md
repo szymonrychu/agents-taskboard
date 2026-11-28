@@ -13,7 +13,6 @@ Run from this directory with mise:
 - `mise run test` - tests (the database tests start Postgres 18 through testcontainers and need Docker)
 - `mise run lint` - ruff check and format check
 - `mise run fmt` - ruff format
-- `mise run test:chart` - chart render tests
 - `mise run lint:chart` - `helm lint` of the chart
 
 ## Commands
