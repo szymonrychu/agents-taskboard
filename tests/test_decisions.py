@@ -2,7 +2,10 @@ import asyncio
 
 import httpx
 import psycopg
+import pytest
 from test_api_tasks import S1, S2, TASKS, agent, create
+
+pytestmark = pytest.mark.critical
 
 OPTS = [
     {"label": "yes", "description": "do it", "recommended": True},

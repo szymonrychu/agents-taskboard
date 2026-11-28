@@ -10,6 +10,8 @@ from test_decisions import WITHDRAW, dec_url, make
 from agents_taskboard.api.app import PREFIX
 from agents_taskboard.db import decisions as repo
 
+pytestmark = pytest.mark.critical
+
 
 async def test_two_simultaneous_answers_one_200_one_409(service_client, web_client, conn):
     key, did = await make(service_client)

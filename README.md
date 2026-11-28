@@ -10,6 +10,7 @@ A Python microservice with its own Postgres database that keeps tasks and ideas 
 
 Run from this directory with mise:
 
+- `mise run test:critical` - the critical fast lane (`pytest -m critical`)
 - `mise run test` - tests (the database tests start Postgres 18 through testcontainers and need Docker)
 - `mise run lint` - ruff check and format check
 - `mise run fmt` - ruff format
