@@ -203,7 +203,7 @@ async def test_version_after_approved_returns_to_review(pool, conn):
     await put(pool, spec_id_of(spec), base=1)
     async with pool.connection() as c:
         got = await repo.get_spec(c, AGENT, spec_id_of(spec))
-    assert (got["status"], got["previous_status"]) == ("blocked", "review")
+    assert (got["status"], got["previous_status"]) == ("review", None)
 
 
 async def test_get_spec_is_scoped(pool):
@@ -348,7 +348,7 @@ async def test_review_return_event_status_has_from_and_to(pool, conn):
 
 
 async def test_open_spec_decisions_counts_tasks_of_any_status(pool, conn):
-    # S-140 Q13: the same set as blocked, decisions on closed tasks included
+    # S-140 Q12: the same set as blocked, decisions on closed tasks included
     spec = await make(pool)
     other = await make(pool, name="plan-b")
     sid, oid = spec_id_of(spec), spec_id_of(other)

@@ -39,6 +39,7 @@ def test_migrate_applies_and_prints_names(monkeypatch, empty_db_url, capsys):
         "0007_spec_autostart.sql",
         "0008_approvals.sql",
         "0009_spec_blocked.sql",
+        "0010_unblock_review.sql",
     ]
     assert main(["migrate"]) == 0
     assert capsys.readouterr().out == ""

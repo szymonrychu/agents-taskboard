@@ -64,6 +64,7 @@ def test_applies_twice_idempotent(empty_db_url):
         "0007_spec_autostart.sql",
         "0008_approvals.sql",
         "0009_spec_blocked.sql",
+        "0010_unblock_review.sql",
     ]
     assert run_migrations(empty_db_url, PACKAGE) == []
     with psycopg.connect(empty_db_url) as conn:
@@ -246,6 +247,7 @@ def test_migration_backfills_default(empty_db_url):
         "0007_spec_autostart.sql",
         "0008_approvals.sql",
         "0009_spec_blocked.sql",
+        "0010_unblock_review.sql",
     ]
     with psycopg.connect(empty_db_url) as conn:
         assert conn.execute("SELECT project FROM tasks").fetchall() == [("default",)]
@@ -315,6 +317,7 @@ def test_legacy_withdrawn_row_survives_check(empty_db_url):
         "0007_spec_autostart.sql",
         "0008_approvals.sql",
         "0009_spec_blocked.sql",
+        "0010_unblock_review.sql",
     ]
     with psycopg.connect(empty_db_url) as conn:
         row = conn.execute(
@@ -701,3 +704,28 @@ def test_approval_notice_requires_decision_id(conn):
     t = add_task(conn)
     with pytest.raises(psycopg.errors.CheckViolation):
         add_notice(conn, t, reason="approval")
+
+
+def test_unblock_review_restores_specs_blocked_without_open_decisions(conn):
+    """0010 puts back every blocked spec with no open decision (the old review clause) and
+    leaves the ones a decision still blocks; it queues no start and is safe to run twice."""
+    migration = (resources.files(PACKAGE) / "migrations" / "0010_unblock_review.sql").read_text()
+    wrong_review = add_spec(conn, name="a", status="blocked", previous_status="review")
+    wrong_approved = add_spec(conn, name="b", status="blocked", previous_status="approved")
+    real = add_spec(conn, name="c", status="blocked", previous_status="review")
+    answered = add_spec(conn, name="d", status="blocked", previous_status="draft")
+    deleted = add_spec(conn, name="e", status="blocked", previous_status="review")
+    conn.execute("UPDATE specs SET deleted_at = now() WHERE id = %s", (deleted,))
+    add_decision(conn, add_task(conn, spec_id=real))
+    add_decision(conn, add_task(conn, spec_id=answered), status="answered", answer={"choice": "a"})
+    conn.execute(migration)
+    conn.execute(migration)
+    rows = conn.execute("SELECT id, status, previous_status FROM specs ORDER BY id").fetchall()
+    assert rows == [
+        (wrong_review, "review", None),
+        (wrong_approved, "approved", None),
+        (real, "blocked", "review"),
+        (answered, "draft", None),
+        (deleted, "blocked", "review"),
+    ]
+    assert conn.execute("SELECT count(*) FROM spec_starts").fetchone() == (0,)

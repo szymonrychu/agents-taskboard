@@ -453,8 +453,6 @@ async def write_version_locked(
     if returned:
         detail["status"] = {"from": "approved", "to": "review"}
     await append_spec_event(conn, spec_id, actor, kind, detail)
-    if returned:
-        await sync_blocked(conn, actor, spec_id)
     await _notify_owner(conn, actor, spec)
     await notify_spec_changed(conn, spec_id)
     return version, True
@@ -642,7 +640,7 @@ async def list_specs(
 
 
 async def open_spec_decisions(conn: psycopg.AsyncConnection, spec_id: int) -> list[dict[str, Any]]:
-    """The open decisions that block the spec (S-140 Q13: any kind, on linked tasks of any
+    """The open decisions that block the spec (S-140 Q12: any kind, on linked tasks of any
     status, plan steps included), as `{task, id, question}` by task id then decision id. The one
     query behind the agent approval check and the gate's `approvable`, so both agree with
     `blocked`."""
