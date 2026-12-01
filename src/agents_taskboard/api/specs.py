@@ -38,7 +38,7 @@ from agents_taskboard.sections import find_section
 
 MARKDOWN = "text/markdown"
 VERSION_HEADER = "X-Spec-Version"
-_MERMAID_FENCE = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})[ \t]*mermaid[ \t]*$", re.MULTILINE)
+_MERMAID_FENCE = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})[ \t]*mermaid[ \t\r]*$", re.MULTILINE)
 
 
 def missing_documents(docs: list[DocumentIn]) -> list[str]:

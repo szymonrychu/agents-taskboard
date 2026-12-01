@@ -457,10 +457,14 @@ async def test_create_with_no_documents_lists_everything_missing(service_client)
     assert r.json()["error"]["missing"] == ["research.md", "plan.md"]
 
 
-async def test_create_with_research_topic_document_is_201(service_client):
+@pytest.mark.parametrize("eol", ["\n", "\r\n"])
+async def test_create_with_research_topic_document_is_201(service_client, eol):
     docs = [
         {"path": "research/topic-a.md", "body": "r"},
-        {"path": "plan.md", "body": "# Plan\n\n```mermaid\ngraph LR\n  A --> B\n```\n"},
+        {
+            "path": "plan.md",
+            "body": eol.join(["# Plan", "", "```mermaid", "graph LR", "  A --> B", "```", ""]),
+        },
     ]
     r = await _create(service_client, docs)
     assert r.status_code == 201, r.text
