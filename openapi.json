@@ -3548,6 +3548,7 @@
             }
           },
           {
+            "description": "Filter on the stored status. A blocked spec matches only status=blocked or blocked=true, not its underlying status; that status is kept in previous_status.",
             "in": "query",
             "name": "status",
             "required": false,
@@ -3567,6 +3568,7 @@
                   "type": "null"
                 }
               ],
+              "description": "Filter on the stored status. A blocked spec matches only status=blocked or blocked=true, not its underlying status; that status is kept in previous_status.",
               "title": "Status"
             }
           },

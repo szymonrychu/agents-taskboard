@@ -128,7 +128,7 @@ Specs (base design 3.5): a spec `S-<n>` is a named bundle of markdown documents 
 
 ### `GET /taskboard/api/v1/specs`
 
-List live specs of the caller's scope, newest first, without documents. Query: `project`, `status`, `label` (repeatable, any match), `name`, `limit` (1..200, default 50), `cursor`. Returns `{"items": [...], "next_cursor": "..."|null}`.
+List live specs of the caller's scope, newest first, without documents. Query: `project`, `status` (the stored status: a blocked spec matches only `status=blocked` or `blocked=true`, never `draft`, `review` or `approved`; its underlying status is in `previous_status`), `blocked`, `label` (repeatable, any match), `name`, `limit` (1..200, default 50), `cursor`. Returns `{"items": [...], "next_cursor": "..."|null}`.
 
 ### `POST /taskboard/api/v1/specs`
 

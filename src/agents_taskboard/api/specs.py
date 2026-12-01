@@ -130,7 +130,14 @@ def build_spec_router(actor_dep: Callable[..., Actor], *, user_routes: bool) -> 
         request: Request,
         actor: ActorDep,
         project: str | None = None,
-        status: SpecStatus | None = None,
+        status: Annotated[
+            SpecStatus | None,
+            Query(
+                description="Filter on the stored status. A blocked spec matches only"
+                " status=blocked or blocked=true, not its underlying status; that status is"
+                " kept in previous_status."
+            ),
+        ] = None,
         label: Annotated[list[str] | None, Query()] = None,
         name: str | None = None,
         blocked: bool | None = None,
