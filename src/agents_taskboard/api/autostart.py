@@ -92,8 +92,7 @@ def settings_view(found: settings_repo.AutostartSettings) -> dict[str, Any]:
     }
 
 
-def build_autostart_router(actor_dep: Callable[..., Actor], *, user_routes: bool) -> APIRouter:  # noqa: C901, PLR0915
-    router = APIRouter()
+def _add_queue_routes(router: APIRouter, actor_dep: Callable[..., Actor]) -> None:
     ActorDep = Annotated[Actor, Depends(actor_dep)]
 
     @router.get("/specs/queue", response_model=SpecQueue)
@@ -115,6 +114,10 @@ def build_autostart_router(actor_dep: Callable[..., Actor], *, user_routes: bool
             await settings_repo.patch_settings(conn, body.project, changes, updated_by_of(actor))
             (queue,) = await project_queues(conn, actor, body.project)
         return queue
+
+
+def _add_move_route(router: APIRouter, actor_dep: Callable[..., Actor]) -> None:
+    ActorDep = Annotated[Actor, Depends(actor_dep)]
 
     @router.post("/specs/queue/{start_id}/move", response_model=ProjectQueue)
     async def move_start(
@@ -146,46 +149,53 @@ def build_autostart_router(actor_dep: Callable[..., Actor], *, user_routes: bool
             await notify_spec_changed(conn, spec_id)
         return queue
 
+
+def _add_user_routes(router: APIRouter, actor_dep: Callable[..., Actor]) -> None:
+    ActorDep = Annotated[Actor, Depends(actor_dep)]
+
+    @router.delete("/specs/queue/{start_id}", status_code=204)
+    async def remove_start(start_id: int, request: Request, actor: ActorDep) -> Response:
+        async with pool_of(request).connection() as conn:
+            if await repo.get_scoped(conn, actor, start_id) is None:
+                raise ApiError(404, "not_found", f"no queued start {start_id}")
+            try:
+                spec_id = await repo.remove(conn, start_id)
+            except repo.NotQueued:
+                raise ApiError(409, "not_queued", "the start is not in the queue") from None
+            await append_spec_event(
+                conn, spec_id, actor, "implementation_trigger_removed", {"start_id": start_id}
+            )
+            await notify_spec_changed(conn, spec_id)
+        return Response(status_code=204)
+
+    @router.get("/projects/{slug}/autostart", response_model=AutostartView)
+    # actor_dep is the auth gate for the route, the value itself is unused
+    async def get_autostart(slug: str, request: Request, actor: ActorDep) -> dict[str, Any]:
+        async with pool_of(request).connection() as conn:
+            return settings_view(await settings_repo.get_settings(conn, slug))
+
+    @router.put("/projects/{slug}/autostart", response_model=AutostartView)
+    # the actor is recorded as updated_by
+    async def put_autostart(
+        slug: str, body: AutostartPut, request: Request, actor: ActorDep
+    ) -> dict[str, Any]:
+        if slug != DEFAULT_PROJECT:
+            await request.app.state.projects.require_active(slug)
+        changes: dict[str, bool | int | None] = {
+            "max_active_sessions": body.max_active_sessions,
+            "max_usage_pct": body.max_usage_pct,
+        }
+        if body.enabled is not None:
+            changes["enabled"] = body.enabled
+        async with pool_of(request).connection() as conn:
+            saved = await settings_repo.patch_settings(conn, slug, changes, updated_by_of(actor))
+        return settings_view(saved)
+
+
+def build_autostart_router(actor_dep: Callable[..., Actor], *, user_routes: bool) -> APIRouter:
+    router = APIRouter()
+    _add_queue_routes(router, actor_dep)
+    _add_move_route(router, actor_dep)
     if user_routes:
-
-        @router.delete("/specs/queue/{start_id}", status_code=204)
-        async def remove_start(start_id: int, request: Request, actor: ActorDep) -> Response:
-            async with pool_of(request).connection() as conn:
-                if await repo.get_scoped(conn, actor, start_id) is None:
-                    raise ApiError(404, "not_found", f"no queued start {start_id}")
-                try:
-                    spec_id = await repo.remove(conn, start_id)
-                except repo.NotQueued:
-                    raise ApiError(409, "not_queued", "the start is not in the queue") from None
-                await append_spec_event(
-                    conn, spec_id, actor, "implementation_trigger_removed", {"start_id": start_id}
-                )
-                await notify_spec_changed(conn, spec_id)
-            return Response(status_code=204)
-
-        @router.get("/projects/{slug}/autostart", response_model=AutostartView)
-        # actor_dep is the auth gate for the route, the value itself is unused
-        async def get_autostart(slug: str, request: Request, actor: ActorDep) -> dict[str, Any]:
-            async with pool_of(request).connection() as conn:
-                return settings_view(await settings_repo.get_settings(conn, slug))
-
-        @router.put("/projects/{slug}/autostart", response_model=AutostartView)
-        # the actor is recorded as updated_by
-        async def put_autostart(
-            slug: str, body: AutostartPut, request: Request, actor: ActorDep
-        ) -> dict[str, Any]:
-            if slug != DEFAULT_PROJECT:
-                await request.app.state.projects.require_active(slug)
-            changes: dict[str, bool | int | None] = {
-                "max_active_sessions": body.max_active_sessions,
-                "max_usage_pct": body.max_usage_pct,
-            }
-            if body.enabled is not None:
-                changes["enabled"] = body.enabled
-            async with pool_of(request).connection() as conn:
-                saved = await settings_repo.patch_settings(
-                    conn, slug, changes, updated_by_of(actor)
-                )
-            return settings_view(saved)
-
+        _add_user_routes(router, actor_dep)
     return router
