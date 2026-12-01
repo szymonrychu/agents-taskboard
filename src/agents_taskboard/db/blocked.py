@@ -5,7 +5,8 @@ A live, non-archived spec is blocked only while a task linked to it has an open 
 status (the owner dropped the review clause, S-140 Q12). `previous_status` remembers the
 status it left and unblocking restores it. Callers run `sync_blocked` in the transaction of the
 event; it row-locks the spec itself. A block does not bump the spec version: it follows
-decisions, and a writer's PATCH stays valid across it. Lock order is spec before task everywhere (`lock_task_spec` takes a task's spec before the task).
+decisions, and a writer's PATCH stays valid across it. Lock order is spec before task
+everywhere (`lock_task_spec` takes a task's spec before the task).
 
 One rule queues the start of an unblocked approved spec: every move from blocked (under approved)
 back to approved, whatever caused it (answer, withdraw, expiry, task unlink or move), queues one
