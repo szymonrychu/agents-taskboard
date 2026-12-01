@@ -121,7 +121,22 @@ class DecisionOption(_Strict):
     recommended: bool = False
 
 
+class ChatAnswer(_Strict):
+    """An answer the user already gave in chat, recorded at ask time."""
+
+    answer: str = Field(min_length=1, max_length=4000)
+    answer_ref: str = Field(min_length=1, max_length=200)
+    note: str | None = Field(default=None, max_length=2000)
+
+
+class ChatVerdict(_Strict):
+    verdict: Literal["go", "no_go"]
+    answer_ref: str = Field(min_length=1, max_length=200)
+    note: str | None = Field(default=None, max_length=2000)
+
+
 class DecisionCreate(_Strict):
+    answered: ChatAnswer | None = None
     question: str = Field(min_length=1, max_length=2000)
     context: str = ""
     options: list[DecisionOption] = Field(min_length=2, max_length=8)
@@ -147,6 +162,7 @@ class DecisionAnswer(_Strict):
 
 
 class ApprovalCreate(_Strict):
+    answered: ChatVerdict | None = None
     title: str = Field(min_length=1, max_length=200)
     context: str = Field(default="", max_length=8000)
     subject: str | None = Field(default=None, min_length=1, max_length=2000)

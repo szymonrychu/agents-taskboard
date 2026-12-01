@@ -107,19 +107,24 @@ async def ask_decision(
     kind: str = "question",
     subject: str | None = None,
     ttl_seconds: int | None = None,
+    answered: dict[str, Any] | None = None,
 ) -> tuple[Decision, bool]:
     """Insert an open decision; returns (decision, created). A replayed (task, asking session,
     client key) returns the existing decision. Raises NotFound for an absent task or one outside
-    the actor's projects."""
+    the actor's projects. `answered` (`answer`, `answer_ref`, `note`) records a decision already
+    answered in chat: status answered, `answered_via` chat, a `decision_answered` event, and no
+    notice (the asking session knows) and no spec auto-approve (the session approves itself)."""
     assert actor.session_id is not None
     async with conn.transaction():
         spec_id = await lock_task_spec(conn, task_id)
         await touch_task(conn, actor, task_id)
         cur = await conn.execute(
             "INSERT INTO decisions (task_id, asking_session, asking_slug, question, context,"
-            " options, client_key, status, kind, subject, expires_at)"
-            " VALUES (%s, %s, %s, %s, %s, %s, %s, 'open', %s, %s,"
-            " CASE WHEN %s::int IS NULL THEN NULL ELSE now() + make_interval(secs => %s) END)"
+            " options, client_key, status, kind, subject, expires_at,"
+            " answer, note, answered_at, answered_via, answer_ref)"
+            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s,"
+            " CASE WHEN %s::int IS NULL THEN NULL ELSE now() + make_interval(secs => %s) END,"
+            " %s, %s, CASE WHEN %s THEN now() END, %s, %s)"
             " ON CONFLICT DO NOTHING RETURNING id",
             (
                 task_id,
@@ -129,10 +134,16 @@ async def ask_decision(
                 context,
                 Jsonb(options),
                 client_key,
+                "open" if answered is None else "answered",
                 kind,
                 subject,
                 ttl_seconds,
                 ttl_seconds,
+                None if answered is None else Jsonb(answered["answer"]),
+                None if answered is None else answered.get("note"),
+                answered is not None,
+                None if answered is None else "chat",
+                None if answered is None else answered["answer_ref"],
             ),
         )
         row = await cur.fetchone()
@@ -151,6 +162,10 @@ async def ask_decision(
             if kind == "approval":
                 detail["kind"] = "approval"
             await append_event(conn, task_id, actor, "decision_asked", detail)
+            if answered is not None:
+                await append_event(
+                    conn, task_id, USER, "decision_answered", {"decision_id": decision_id}
+                )
             await notify_changed(conn, task_id)
             if spec_id is not None:
                 await sync_blocked(conn, actor, spec_id)
@@ -352,6 +367,12 @@ async def approval_outcome(
     return None if row is None else (row[0], row[1], row[2], row[3])
 
 
+def verdict_answer(verdict: Literal["go", "no_go"]) -> dict[str, Any]:
+    """The stored answer of an approval verdict: its Go / No-go `choice` and `label`."""
+    choice = VERDICT_CHOICE[verdict]
+    return {"choice": choice, "label": APPROVAL_OPTIONS[choice]["label"]}
+
+
 async def answer_approval(
     conn: psycopg.AsyncConnection,
     decision_id: int,
@@ -368,8 +389,7 @@ async def answer_approval(
         current = await get_decision(conn, USER, decision_id)
         if current is None or current.kind != "approval":
             return "not_found", None
-        choice = VERDICT_CHOICE[verdict]
-        given = {"choice": choice, "label": APPROVAL_OPTIONS[choice]["label"]}
+        given = verdict_answer(verdict)
         decision = await answer_decision(
             conn, decision_id, given, note, via=via, answer_ref=answer_ref
         )
@@ -377,6 +397,19 @@ async def answer_approval(
             return "answered", decision
         reason = await unanswerable_reason(conn, decision_id)
         return reason, await get_decision(conn, USER, decision_id)
+
+
+def chat_answered(options: list[dict[str, Any]], reply: Any) -> dict[str, Any] | None:
+    """The `answered` argument of ask_decision for a chat reply (None without one): the option the
+    answer names (`choice`, `label`), else free text."""
+    if reply is None:
+        return None
+    given: dict[str, Any] = {"text": reply.answer}
+    for index, option in enumerate(options):
+        if option["label"] == reply.answer:
+            given = {"choice": index, "label": reply.answer}
+            break
+    return {"answer": given, "answer_ref": reply.answer_ref, "note": reply.note}
 
 
 def encode_approval_cursor(created_at: datetime, decision_id: int) -> str:
