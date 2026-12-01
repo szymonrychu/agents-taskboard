@@ -62,22 +62,33 @@ def build_approval_router(  # noqa: C901
     async def list_approvals(
         request: Request,
         actor: ActorDep,
-        status: Literal["open", "answered", "withdrawn", "expired", "all"] = "open",
+        status: Literal["open", "answered", "withdrawn", "expired", "closed", "all"] = "open",
         session: str | None = None,
         project: str | None = None,
         limit: Annotated[int, Query(ge=1, le=200)] = 100,
+        cursor: str | None = None,
     ) -> dict[str, Any]:
         if actor.kind == "agent":
             session = actor.session_id  # an agent sees only the approvals it asked
         async with pool_of(request).connection() as conn:
-            rows = await repo.list_approvals(
-                conn, actor, status=status, session=session, project=project, limit=limit
-            )
+            try:
+                rows, next_cursor = await repo.list_approvals(
+                    conn,
+                    actor,
+                    status=status,
+                    session=session,
+                    project=project,
+                    limit=limit,
+                    cursor=cursor,
+                )
+            except tasks_repo.BadCursor as exc:
+                raise ApiError(422, "invalid_request", str(exc)) from None
         url = public_url(request)
         return {
             "items": [
                 {**d.as_json(url), "task_title": title, "project": proj} for d, title, proj in rows
-            ]
+            ],
+            "next_cursor": next_cursor,
         }
 
     if answerable:
