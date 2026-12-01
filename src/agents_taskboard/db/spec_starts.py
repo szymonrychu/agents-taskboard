@@ -65,11 +65,12 @@ class SpecStart:
     attempts: int
     created_at: datetime
     updated_at: datetime
+    trigger: str = "approval"
 
 
 _COLUMNS = (
     "id, spec_id, ordinal, project, status, position, mode, owner_session, slug, preset_id,"
-    " session_id, message_id, error, hold_reason, attempts, created_at, updated_at"
+    " session_id, message_id, error, hold_reason, attempts, created_at, updated_at, trigger"
 )
 _SELECT = f"SELECT {_COLUMNS} FROM spec_starts"
 
@@ -96,11 +97,18 @@ async def _project_of(conn: psycopg.AsyncConnection, start_id: int) -> str | Non
 
 
 async def insert_start(
-    conn: psycopg.AsyncConnection, spec_id: int, approval_event_id: int, project: str
+    conn: psycopg.AsyncConnection,
+    spec_id: int,
+    approval_event_id: int,
+    project: str,
+    *,
+    trigger: str = "approval",
+    owner_session: str | None = None,
 ) -> int | None:
-    """Record one start for the approval event: ordinal is the spec's next. None when the event
-    already has a row or the spec already has an active one (new, queued or in_progress): that row
-    serves the re-approval."""
+    """Record one start for the event (an approval, or a `spec_unblocked` back to approved with
+    trigger `unblock` or `approval` and the resolving session as `owner_session`): ordinal is
+    the spec's next. None when the event already has a row or the spec already has an active one
+    (new, queued or in_progress): that row serves it."""
     await conn.execute("SELECT pg_advisory_xact_lock(hashtext('spec_start:' || %s))", (spec_id,))
     cur = await conn.execute(
         "SELECT 1 FROM spec_starts WHERE spec_id = %s"
@@ -110,10 +118,11 @@ async def insert_start(
     if await cur.fetchone() is not None:
         return None
     cur = await conn.execute(
-        "INSERT INTO spec_starts (spec_id, approval_event_id, ordinal, project)"
-        " SELECT %s, %s, coalesce(max(ordinal), 0) + 1, %s FROM spec_starts WHERE spec_id = %s"
-        " ON CONFLICT DO NOTHING RETURNING id",
-        (spec_id, approval_event_id, project, spec_id),
+        "INSERT INTO spec_starts (spec_id, approval_event_id, ordinal, project, trigger,"
+        " owner_session)"
+        " SELECT %s, %s, coalesce(max(ordinal), 0) + 1, %s, %s, %s FROM spec_starts"
+        " WHERE spec_id = %s ON CONFLICT DO NOTHING RETURNING id",
+        (spec_id, approval_event_id, project, trigger, owner_session, spec_id),
     )
     row = await cur.fetchone()
     if row is None:

@@ -63,6 +63,7 @@ def test_applies_twice_idempotent(empty_db_url):
         "0006_external_changes.sql",
         "0007_spec_autostart.sql",
         "0008_approvals.sql",
+        "0009_spec_blocked.sql",
     ]
     assert run_migrations(empty_db_url, PACKAGE) == []
     with psycopg.connect(empty_db_url) as conn:
@@ -244,6 +245,7 @@ def test_migration_backfills_default(empty_db_url):
         "0006_external_changes.sql",
         "0007_spec_autostart.sql",
         "0008_approvals.sql",
+        "0009_spec_blocked.sql",
     ]
     with psycopg.connect(empty_db_url) as conn:
         assert conn.execute("SELECT project FROM tasks").fetchall() == [("default",)]
@@ -312,6 +314,7 @@ def test_legacy_withdrawn_row_survives_check(empty_db_url):
         "0006_external_changes.sql",
         "0007_spec_autostart.sql",
         "0008_approvals.sql",
+        "0009_spec_blocked.sql",
     ]
     with psycopg.connect(empty_db_url) as conn:
         row = conn.execute(

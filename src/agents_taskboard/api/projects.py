@@ -21,10 +21,11 @@ WITH t AS (
     WHERE true{task_scope}{task_only}
     GROUP BY t.project
 ), s AS (
+    -- a blocked spec counts under the status it was blocked from (S-140)
     SELECT s.project,
-           count(*) FILTER (WHERE s.status = 'draft') AS draft,
-           count(*) FILTER (WHERE s.status = 'review') AS review,
-           count(*) FILTER (WHERE s.status = 'approved') AS approved
+           count(*) FILTER (WHERE coalesce(s.previous_status, s.status) = 'draft') AS draft,
+           count(*) FILTER (WHERE coalesce(s.previous_status, s.status) = 'review') AS review,
+           count(*) FILTER (WHERE coalesce(s.previous_status, s.status) = 'approved') AS approved
     FROM specs s
     WHERE s.deleted_at IS NULL AND s.status <> 'archived'{spec_scope}{spec_only}
     GROUP BY s.project

@@ -203,7 +203,7 @@ async def test_version_after_approved_returns_to_review(pool, conn):
     await put(pool, spec_id_of(spec), base=1)
     async with pool.connection() as c:
         got = await repo.get_spec(c, AGENT, spec_id_of(spec))
-    assert got["status"] == "review"
+    assert (got["status"], got["previous_status"]) == ("blocked", "review")
 
 
 async def test_get_spec_is_scoped(pool):
@@ -347,7 +347,8 @@ async def test_review_return_event_status_has_from_and_to(pool, conn):
     assert detail["status"] == {"from": "approved", "to": "review"}
 
 
-async def test_open_spec_decisions_counts_open_and_in_progress_tasks(pool, conn):
+async def test_open_spec_decisions_counts_tasks_of_any_status(pool, conn):
+    # S-140 Q13: the same set as blocked, decisions on closed tasks included
     spec = await make(pool)
     other = await make(pool, name="plan-b")
     sid, oid = spec_id_of(spec), spec_id_of(other)
@@ -377,8 +378,8 @@ async def test_open_spec_decisions_counts_open_and_in_progress_tasks(pool, conn)
 
     t_open = task(sid, "open")
     t_prog = task(sid, "in_progress")
-    for status in ("idea", "done", "dropped"):
-        decide(task(sid, status), f"closed {status}")
+    closed = [(task(sid, s), s) for s in ("idea", "done", "dropped")]
+    closed_ids = [decide(t, f"closed {s}") for t, s in closed]
     first = decide(t_open, "open one?")
     decide(t_open, "answered", "answered")
     decide(t_open, "withdrawn", "withdrawn")
@@ -389,6 +390,10 @@ async def test_open_spec_decisions_counts_open_and_in_progress_tasks(pool, conn)
         {"task": f"T-{t_open}", "id": first, "question": "open one?"},
         {"task": f"T-{t_open}", "id": second, "question": "open two?"},
         {"task": f"T-{t_prog}", "id": third, "question": "progress?"},
+        *(
+            {"task": f"T-{t}", "id": d, "question": f"closed {st}"}
+            for (t, st), d in zip(closed, closed_ids, strict=True)
+        ),
     ]
     async with pool.connection() as c:
         assert await repo.open_spec_decisions(c, sid) == expected

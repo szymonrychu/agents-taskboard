@@ -9,7 +9,7 @@ from agents_common.orchestrator import OrchestratorClient
 from agents_common.runs import marker
 
 from agents_taskboard.api.actors import Actor
-from agents_taskboard.autostart import MARKER_KIND, handle_new, nudge_text
+from agents_taskboard.autostart import MARKER_KIND, handle_new, nudge_text, resume_text
 from agents_taskboard.db import spec_starts as repo
 from agents_taskboard.db.events import append_spec_event
 from agents_taskboard.db.specs import spec_key
@@ -39,7 +39,12 @@ def add_session(fake: FakeOrchestrator, desired: str = "active") -> str:
 
 
 async def new_start(
-    pool, name: str, owner: str | None, project: str = "default"
+    pool,
+    name: str,
+    owner: str | None,
+    project: str = "default",
+    trigger: str = "approval",
+    asker: str | None = None,
 ) -> tuple[int, int]:
     """One spec (assigned to `owner`) with a `new` start; returns (spec id, start id)."""
     async with pool.connection() as conn:
@@ -50,7 +55,9 @@ async def new_start(
         )
         spec_id = (await cur.fetchone())[0]
         event_id = await append_spec_event(conn, spec_id, USER, "spec_updated", {})
-        start_id = await repo.insert_start(conn, spec_id, event_id, project)
+        start_id = await repo.insert_start(
+            conn, spec_id, event_id, project, trigger=trigger, owner_session=asker
+        )
     return spec_id, start_id
 
 
@@ -206,3 +213,75 @@ async def test_unapproved_spec_new_row_is_removed(pool, conn, fake, client):
     assert events(conn, spec_id, "implementation_trigger_removed") == [
         {"start_id": start_id, "reason": "spec_not_approved"}
     ]
+
+
+def test_resume_text_is_fixed_template():
+    assert resume_text("S-4", PUBLIC) == (
+        f"All decisions on S-4 answered - continue implementation: {PUBLIC}/specs/S-4"
+    )
+
+
+async def test_answer_start_nudges_live_asker_to_continue(pool, conn, fake, client):
+    asker = add_session(fake)
+    spec_id, start_id = await new_start(
+        pool, "a", str(uuid.uuid4()), trigger="unblock", asker=asker
+    )
+    assert await run(pool, client) is True
+    (msg,) = fake.messages.values()
+    assert msg["session_id"] == asker
+    text = resume_text(spec_key(spec_id), PUBLIC)
+    assert msg["text"] == f"{text}\n\n{marker(MARKER_KIND, start_id)}"
+    assert row(conn, start_id)[:2] == ("handled", "nudged")
+
+
+async def test_answer_start_with_nobody_live_enqueues(pool, conn, fake, client):
+    _, start_id = await new_start(pool, "a", None, trigger="unblock", asker=str(uuid.uuid4()))
+    assert await run(pool, client) is True
+    assert row(conn, start_id)[:3] == ("queued", None, 1)
+    assert not fake.messages
+
+
+async def test_live_gate_task_assignee_is_nudged(pool, conn, fake, client):
+    worker = add_session(fake)
+    spec_id, start_id = await new_start(pool, "a", None)
+    conn.execute(
+        "INSERT INTO tasks (title, kind, status, created_by_kind, spec_id, assignee_session)"
+        " VALUES ('gate', 'task', 'open', 'user', %s, %s)",
+        (spec_id, worker),
+    )
+    conn.execute(
+        "UPDATE specs SET created_by_session = %s WHERE id = %s", (str(uuid.uuid4()), spec_id)
+    )
+    assert await run(pool, client) is True
+    (msg,) = fake.messages.values()
+    assert msg["session_id"] == worker
+    assert row(conn, start_id)[:2] == ("handled", "nudged")
+
+
+async def test_live_impl_session_by_slug_is_nudged(pool, conn, fake, client):
+    spec_id, start_id = await new_start(pool, "a", None)
+    impl = add_session(fake)
+    fake.sessions[impl]["slug"] = f"spec-s-{spec_id}-impl-1"
+    other = add_session(fake)
+    fake.sessions[other]["slug"] = f"spec-s-{spec_id}0-impl-1"
+    assert await run(pool, client) is True
+    (msg,) = fake.messages.values()
+    assert msg["session_id"] == impl
+    assert row(conn, start_id)[:2] == ("handled", "nudged")
+
+
+async def test_last_started_session_is_a_candidate(pool, conn, fake, client):
+    spec_id, first = await new_start(pool, "a", None)
+    started = add_session(fake)
+    conn.execute(
+        "UPDATE spec_starts SET status = 'handled', mode = 'started', session_id = %s"
+        " WHERE id = %s",
+        (started, first),
+    )
+    async with pool.connection() as aconn:
+        event_id = await append_spec_event(aconn, spec_id, USER, "spec_unblocked", {})
+        second = await repo.insert_start(aconn, spec_id, event_id, "default", trigger="unblock")
+    assert await run(pool, client) is True
+    (msg,) = fake.messages.values()
+    assert msg["session_id"] == started
+    assert row(conn, second)[:2] == ("handled", "nudged")

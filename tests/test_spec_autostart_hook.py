@@ -57,7 +57,7 @@ async def test_reapproval_after_document_write_inserts_second(service_client, we
     )
     assert r.status_code == 201, r.text
     spec = (await web_client.get(f"{SPECS}/{key}")).json()
-    assert spec["status"] == "review"
+    assert (spec["status"], spec["previous_status"]) == ("blocked", "review")
     r = await web_client.patch(
         f"{SPECS}/{key}", json={"version": spec["version"], "status": "approved"}
     )
@@ -255,7 +255,7 @@ async def test_answer_without_trigger_approves_nothing(service_client, web_clien
             headers=agent(),
         )
         assert r.status_code in (200, 201), r.text
-        assert (await web_client.get(f"{SPECS}/{key}")).json()["status"] == "review"
+        assert (await web_client.get(f"{SPECS}/{key}")).json()["status"] == "blocked"
         before = len(starts(conn))
         again = await ask(service_client, task, "later?")
         assert (await _answer(web_client, task, again)).status_code == 200
@@ -273,12 +273,17 @@ async def test_answer_without_trigger_approves_nothing(service_client, web_clien
         assert (await _answer(web_client, step_key, step_dec)).status_code == 200
     else:
         assert (await _answer(web_client, task, ids[0])).status_code == 200
-    expected = {"approved": "approved", "archived": "archived", "reapproved": "review"}.get(
-        case, "draft"
-    )
+    # a review spec is blocked (S-140 Q13); the last answer on an approved spec queues its
+    # answer start (Q8), never an approval
+    expected = {
+        "approved": "approved",
+        "archived": "archived",
+        "reapproved": "blocked",
+        "other_open": "blocked",
+    }.get(case, "draft")
     spec = conn.execute("SELECT status FROM specs WHERE id = %s", (sid,)).fetchone()[0]
     assert spec == expected
-    assert len(starts(conn)) == before
+    assert len(starts(conn)) == before + (case == "approved")
     if case not in ("step_task", "reapproved"):
         assert _answer_approvals(conn, key) == []
 

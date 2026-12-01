@@ -188,7 +188,8 @@ class DecisionWithdraw(_Strict):
         return self
 
 
-SpecStatus = Literal["draft", "review", "approved", "archived"]
+SpecStatus = Literal["draft", "review", "approved", "archived", "blocked"]
+PreviousStatus = Literal["draft", "review", "approved"]
 SpecName = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,79}$")
 Note = Field(default=None, max_length=500)
 Sources = Field(default=[], max_length=20)
@@ -314,6 +315,11 @@ class SpecSummary(_Strict):
     name: str
     title: str
     status: SpecStatus
+    previous_status: PreviousStatus | None = Field(
+        description="The status under a block (S-140): set exactly while `status` is blocked"
+    )
+    open_questions: int = Field(description="Open question decisions on the spec's tasks")
+    pending_approvals: int = Field(description="Open approval decisions on the spec's tasks")
     labels: list[str]
     assignee_session: str | None
     assignee_slug: str | None

@@ -15,6 +15,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from agents_taskboard.api.actors import Actor
+from agents_taskboard.db.blocked import sync_blocked
 from agents_taskboard.db.events import append_event, notify_changed
 from agents_taskboard.db.scope import scoped
 from agents_taskboard.db.specs import check_body, spec_key
@@ -160,15 +161,19 @@ async def create_task(
         return task_id, True
 
 
-async def _lock_plan_of(conn: psycopg.AsyncConnection, task_id: int) -> None:
-    """Row-lock the spec of a numbered step before the step itself: spec then steps is the lock
-    order of every step-set write, and a step leaving the spec renumbers the others."""
-    cur = await conn.execute(
-        "SELECT spec_id FROM tasks WHERE id = %s AND step IS NOT NULL", (task_id,)
-    )
+async def _lock_specs_of(
+    conn: psycopg.AsyncConnection, task_id: int, new_spec_id: int | None
+) -> list[int]:
+    """Row-lock, in id order and before the task itself, the spec the task is in and the one it
+    may move to: spec then task is the lock order of every step-set write and decision answer, a
+    step leaving the spec renumbers the others, and both specs recompute their block (S-140).
+    A concurrent move of the task fails its version check."""
+    cur = await conn.execute("SELECT spec_id FROM tasks WHERE id = %s", (task_id,))
     row = await cur.fetchone()
-    if row is not None:
-        await conn.execute("SELECT 1 FROM specs WHERE id = %s FOR UPDATE", (row[0],))
+    ids = sorted({i for i in (row[0] if row else None, new_spec_id) if i is not None})
+    for spec_id in ids:
+        await conn.execute("SELECT 1 FROM specs WHERE id = %s FOR UPDATE", (spec_id,))
+    return ids
 
 
 async def patch_task(  # noqa: C901, PLR0912
@@ -183,8 +188,9 @@ async def patch_task(  # noqa: C901, PLR0912
     (also outside the actor's projects) or StaleVersion."""
     scope, scope_params = scoped(actor)
     async with conn.transaction():
+        specs: list[int] = []
         if "spec_id" in changes or "project" in changes:
-            await _lock_plan_of(conn, task_id)
+            specs = await _lock_specs_of(conn, task_id, changes.get("spec_id"))
         cur = await conn.cursor(row_factory=dict_row).execute(
             "SELECT version, title, body, status, labels, assignee_session, project, spec_id,"
             f" step, refs, model FROM tasks t WHERE t.id = %s{scope} FOR UPDATE",
@@ -243,6 +249,8 @@ async def patch_task(  # noqa: C901, PLR0912
                     "to": None if changed["spec_id"] is None else spec_key(changed["spec_id"]),
                 },
             )
+            for spec_id in specs:
+                await sync_blocked(conn, actor, spec_id, owner_session=actor.session_id)
         if "project" in changed:
             await append_event(
                 conn,

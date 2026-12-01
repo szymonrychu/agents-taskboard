@@ -16,6 +16,7 @@ from psycopg.rows import class_row, dict_row
 from psycopg.types.json import Jsonb
 
 from agents_taskboard.api.actors import Actor
+from agents_taskboard.db.blocked import lock_task_spec, sync_blocked
 from agents_taskboard.db.events import append_event, notify_changed
 from agents_taskboard.db.notices import enqueue_approval_notice, enqueue_decision_notice
 from agents_taskboard.db.scope import scoped
@@ -110,6 +111,7 @@ async def ask_decision(
     the actor's projects."""
     assert actor.session_id is not None
     async with conn.transaction():
+        spec_id = await lock_task_spec(conn, task_id)
         await touch_task(conn, actor, task_id)
         cur = await conn.execute(
             "INSERT INTO decisions (task_id, asking_session, asking_slug, question, context,"
@@ -148,6 +150,8 @@ async def ask_decision(
                 detail["kind"] = "approval"
             await append_event(conn, task_id, actor, "decision_asked", detail)
             await notify_changed(conn, task_id)
+            if spec_id is not None:
+                await sync_blocked(conn, actor, spec_id)
         decision = await get_decision(conn, actor, decision_id)
         assert decision is not None
         return decision, created
@@ -168,6 +172,7 @@ async def withdraw_decision(
     projects)."""
     scope, scope_params = scoped(actor)
     async with conn.transaction():
+        spec_id = await lock_task_spec(conn, task_id)
         cur = await conn.execute(
             "UPDATE decisions d SET status = 'withdrawn', withdraw_reason = %s,"
             " superseded_by = %s, answered_elsewhere = %s FROM tasks t"
@@ -195,6 +200,8 @@ async def withdraw_decision(
             detail["superseded_by"] = superseded_by
         await append_event(conn, task_id, actor, "decision_withdrawn", detail)
         await notify_changed(conn, task_id)
+        if spec_id is not None:
+            await sync_blocked(conn, actor, spec_id, owner_session=actor.session_id)
         return await get_decision(conn, actor, decision_id)
 
 
@@ -210,11 +217,12 @@ async def answer_decision(
     """Answer an open, unexpired decision as a user, once, recording the channel (`via`) and its
     reference. None when it was already answered, withdrawn or expired. Event, notice for the
     asking session (one per approval, folded per task for a question) and NOTIFY share the
-    transaction."""
+    transaction. The answer recomputes the spec's block; the last answer on a blocked approved
+    spec queues a start (S-140 Q8)."""
     async with conn.transaction():
         # lock order spec, decision, task: patch_spec and the step writes lock the spec first, and
         # two concurrent last answers serialise on the spec row (S-78)
-        spec_id = await _question_spec(conn, decision_id)
+        spec_id = await _decision_spec(conn, decision_id)
         locked = None
         if spec_id is not None:
             try:
@@ -240,18 +248,34 @@ async def answer_decision(
             await enqueue_decision_notice(conn, task_id, asking_session)
         await notify_changed(conn, task_id)
         if locked is not None:
-            await approve_on_last_answer(conn, USER, locked, task_id, decision_id)
+            await _after_answer(conn, locked, task_id, decision_id, kind, asking_session)
         return await get_decision(conn, USER, decision_id)
 
 
-async def _question_spec(conn: psycopg.AsyncConnection, decision_id: int) -> int | None:
-    """The spec worth locking for an open question decision (unlocked read): its task is linked
-    to a live draft or review spec and is not a step, else None. Rechecked under the lock."""
+async def _after_answer(
+    conn: psycopg.AsyncConnection,
+    spec: dict[str, Any],
+    task_id: int,
+    decision_id: int,
+    kind: str,
+    asking_session: str,
+) -> None:
+    """S-78 approve on the last question, else recompute the block (an unblock to approved
+    queues a start owned by the asking session)."""
+    if kind == "question" and await approve_on_last_answer(conn, USER, spec, task_id, decision_id):
+        return
+    await sync_blocked(conn, USER, spec["id"], owner_session=asking_session)
+
+
+async def _decision_spec(conn: psycopg.AsyncConnection, decision_id: int) -> int | None:
+    """The spec worth locking for an open, unexpired decision (unlocked read): its task is linked
+    to a live spec, else None. Rechecked under the lock. An expired one skips the lock, so its
+    answer loses on the guard without waiting on a sweep that holds the spec."""
     cur = await conn.execute(
         "SELECT t.spec_id FROM decisions d JOIN tasks t ON t.id = d.task_id"
         " JOIN specs s ON s.id = t.spec_id"
-        " WHERE d.id = %s AND d.kind = 'question' AND d.status = 'open' AND t.step IS NULL"
-        " AND s.deleted_at IS NULL AND s.status IN ('draft', 'review')",
+        " WHERE d.id = %s AND d.status = 'open' AND (d.expires_at IS NULL OR d.expires_at > now())"
+        " AND s.deleted_at IS NULL",
         (decision_id,),
     )
     row = await cur.fetchone()
@@ -280,24 +304,38 @@ async def unanswerable_reason(
 async def expire_approvals(conn: psycopg.AsyncConnection, limit: int = EXPIRE_BATCH) -> int:
     """Flip up to `limit` open approvals past their `expires_at` to expired, in one transaction;
     each gets a `decision_expired` event, an approval notice for the asking session and a NOTIFY.
-    Rows an answer holds locked are skipped (the answer wins or loses on its own guard). Returns
-    the number expired."""
+    Rows an answer holds locked are skipped (the answer wins or loses on its own guard), and so
+    are approvals whose spec another transaction holds (an answer locks the spec first): they
+    wait for the next sweep instead of blocking this one. Returns the number expired. The specs
+    of the due approvals are locked first (spec before task) and their block recomputed."""
     async with conn.transaction():
         cur = await conn.execute(
-            "UPDATE decisions SET status = 'expired' WHERE id IN (SELECT id FROM decisions"
-            " WHERE kind = 'approval' AND status = 'open' AND expires_at <= now() ORDER BY id"
-            " LIMIT %s FOR UPDATE SKIP LOCKED) AND status = 'open'"
+            "SELECT s.id FROM specs s WHERE s.id IN (SELECT t.spec_id FROM decisions d"
+            " JOIN tasks t ON t.id = d.task_id WHERE d.kind = 'approval' AND d.status = 'open'"
+            " AND d.expires_at <= now()) ORDER BY s.id FOR UPDATE SKIP LOCKED"
+        )
+        spec_ids = [r[0] for r in await cur.fetchall()]
+        cur = await conn.execute(
+            "UPDATE decisions SET status = 'expired' WHERE id IN (SELECT d.id FROM decisions d"
+            " JOIN tasks t ON t.id = d.task_id WHERE d.kind = 'approval' AND d.status = 'open'"
+            " AND d.expires_at <= now() AND (t.spec_id IS NULL OR t.spec_id = ANY(%s))"
+            " ORDER BY d.id LIMIT %s FOR UPDATE OF d SKIP LOCKED) AND status = 'open'"
             " RETURNING id, task_id, asking_session",
-            (limit,),
+            (spec_ids, limit),
         )
         rows = await cur.fetchall()
+        askers: dict[int, str] = {}
         for decision_id, task_id, asking_session in rows:
+            spec_of = await conn.execute("SELECT spec_id FROM tasks WHERE id = %s", (task_id,))
+            askers.setdefault((await spec_of.fetchone())[0], asking_session)
             await touch_task(conn, USER, task_id)
             await append_event(
                 conn, task_id, USER, "decision_expired", {"decision_id": decision_id, "by": "sweep"}
             )
             await enqueue_approval_notice(conn, task_id, asking_session, decision_id)
             await notify_changed(conn, task_id)
+        for spec_id in spec_ids:
+            await sync_blocked(conn, USER, spec_id, owner_session=askers.get(spec_id))
         return len(rows)
 
 

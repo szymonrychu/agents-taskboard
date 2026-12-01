@@ -19,6 +19,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from agents_taskboard.api.actors import Actor
+from agents_taskboard.db.blocked import OPEN_ON_SPEC, sync_blocked, underlying
 from agents_taskboard.db.events import (
     append_event,
     append_spec_event,
@@ -109,7 +110,12 @@ def _by(prefix: str, row: dict[str, Any]) -> dict[str, Any] | None:
 _SPEC_COLUMNS = (
     "s.id, s.project, s.name, s.title, s.status, s.labels, s.assignee_session,"
     " s.assignee_slug, s.created_by_kind, s.created_by_session, s.created_by_slug, s.version,"
-    " s.created_at, s.updated_at, s.preset_id"
+    " s.created_at, s.updated_at, s.preset_id, s.previous_status,"
+    " (SELECT count(*) FROM decisions d JOIN tasks t ON t.id = d.task_id"
+    "  WHERE t.spec_id = s.id AND d.status = 'open' AND d.kind = 'question') AS open_questions,"
+    " (SELECT count(*) FROM decisions d JOIN tasks t ON t.id = d.task_id"
+    "  WHERE t.spec_id = s.id AND d.status = 'open' AND d.kind = 'approval')"
+    " AS pending_approvals"
 )
 _VERSION_COLUMNS = (
     "v.path, v.version, v.sha256, v.size, v.note, v.sources, v.created_by_kind,"
@@ -221,8 +227,8 @@ async def lock_spec(conn: psycopg.AsyncConnection, actor: Actor, spec_id: int) -
     """Row-lock the live spec within the actor's scope; NotFound otherwise."""
     scope, params = scoped(actor, "s.project")
     cur = await conn.cursor(row_factory=dict_row).execute(
-        "SELECT s.id, s.project, s.status, s.version, s.steps_version, s.assignee_session,"
-        " s.created_by_session FROM specs s"
+        "SELECT s.id, s.project, s.status, s.previous_status, s.version, s.steps_version,"
+        " s.assignee_session, s.created_by_session FROM specs s"
         f" WHERE s.id = %s AND s.deleted_at IS NULL{scope} FOR UPDATE",
         (spec_id, *params),
     )
@@ -432,10 +438,11 @@ async def write_version_locked(
     version = await _insert_version(
         conn, actor, spec_id, path, current + 1, body, note, sources, client_key
     )
-    returned = spec["status"] == "approved"
+    returned = underlying(spec["status"], spec["previous_status"]) == "approved"
+    status_column = "previous_status" if spec["status"] == "blocked" else "status"
     await conn.execute(
         "UPDATE specs SET updated_at = now()"
-        + (", status = 'review', version = version + 1" if returned else "")
+        + (f", {status_column} = 'review', version = version + 1" if returned else "")
         + " WHERE id = %s",
         (spec_id,),
     )
@@ -446,6 +453,8 @@ async def write_version_locked(
     if returned:
         detail["status"] = {"from": "approved", "to": "review"}
     await append_spec_event(conn, spec_id, actor, kind, detail)
+    if returned:
+        await sync_blocked(conn, actor, spec_id)
     await _notify_owner(conn, actor, spec)
     await notify_spec_changed(conn, spec_id)
     return version, True
@@ -575,8 +584,8 @@ class UserOnly(Exception):
 
 
 class DecisionsOpen(Exception):
-    """An agent tried to approve a spec while decisions on its open or in_progress linked tasks
-    are still open; `decisions` is the `open_spec_decisions` list."""
+    """An agent tried to approve a spec while decisions that block it are open (any kind, any
+    linked task); `decisions` is the `open_spec_decisions` list."""
 
     def __init__(self, decisions: list[dict[str, Any]]) -> None:
         super().__init__("open decisions on linked tasks")
@@ -598,11 +607,13 @@ async def list_specs(
     status: str | None = None,
     labels: list[str] | None = None,
     name: str | None = None,
+    blocked: bool | None = None,
     limit: int = 50,
     cursor: str | None = None,
 ) -> tuple[list[dict[str, Any]], str | None]:
     """Live specs of the actor's projects, newest first, without documents; the cursor is the
-    last id listed. Scope applies to every page."""
+    last id listed. Scope applies to every page. `blocked` True keeps blocked specs only, False
+    the others."""
     scope, params = scoped(actor, "s.project")
     where = ["TRUE" + scope]
     args: list[Any] = [*params]
@@ -610,6 +621,8 @@ async def list_specs(
         if value is not None:
             where.append(f"{column} = %s")
             args.append(value)
+    if blocked is not None:
+        where.append("s.status = 'blocked'" if blocked else "s.status <> 'blocked'")
     if labels:
         where.append("s.labels && %s::text[]")
         args.append(labels)
@@ -629,18 +642,28 @@ async def list_specs(
 
 
 async def open_spec_decisions(conn: psycopg.AsyncConnection, spec_id: int) -> list[dict[str, Any]]:
-    """The open decisions on the spec's linked tasks whose status is open or in_progress (plan
-    steps are tasks and count; approvals never gate), as `{task, id, question}` by task id then
-    decision id. The one
-    query behind the agent approval check and the gate's `approvable`."""
+    """The open decisions that block the spec (S-140 Q13: any kind, on linked tasks of any
+    status, plan steps included), as `{task, id, question}` by task id then decision id. The one
+    query behind the agent approval check and the gate's `approvable`, so both agree with
+    `blocked`."""
     cur = await conn.cursor(row_factory=dict_row).execute(
-        "SELECT 'T-' || t.id AS task, d.id, d.question FROM decisions d"
-        " JOIN tasks t ON t.id = d.task_id"
-        " WHERE t.spec_id = %s AND t.status IN ('open', 'in_progress') AND d.status = 'open'"
-        " AND d.kind = 'question' ORDER BY t.id, d.id",
+        f"SELECT 'T-' || t.id AS task, d.id, d.question {OPEN_ON_SPEC} ORDER BY t.id, d.id",
         (spec_id,),
     )
     return list(await cur.fetchall())
+
+
+async def _open_questions(conn: psycopg.AsyncConnection, spec_id: int) -> bool:
+    """Any open question on the spec's open or in_progress linked tasks: what S-78 waits for
+    before it approves on the last answer (an open approval does not hold it back; it keeps the
+    approved spec blocked instead)."""
+    cur = await conn.execute(
+        "SELECT 1 FROM decisions d JOIN tasks t ON t.id = d.task_id WHERE t.spec_id = %s"
+        " AND t.status IN ('open', 'in_progress') AND d.status = 'open' AND d.kind = 'question'"
+        " LIMIT 1",
+        (spec_id,),
+    )
+    return await cur.fetchone() is not None
 
 
 async def record_spec_update(
@@ -656,11 +679,12 @@ async def record_spec_update(
     and notify. An approval also records the document versions it approved and queues one start
     (`after` is the spec row as written: project, assignee_session, created_by_session). The
     owner approving its own spec starts nothing (S-51 Q2); every other approval queues one start,
-    whose nudge replaces the generic spec notice."""
+    whose nudge replaces the generic spec notice. An approval that leaves the spec blocked queues
+    nothing: whatever unblocks it does (`sync_blocked`, S-140 Q8)."""
     if approved:
         detail["versions"] = {d["path"]: d["version"] for d in await list_documents(conn, spec_id)}
     event_id = await append_spec_event(conn, spec_id, actor, "spec_updated", detail)
-    if approved:
+    if approved and await _stored_status(conn, spec_id) == "approved":
         owner = await spec_owner(
             conn, spec_id, after["assignee_session"], after["created_by_session"]
         )
@@ -669,6 +693,11 @@ async def record_spec_update(
 
             await insert_start(conn, spec_id, event_id, after["project"])
     await notify_spec_changed(conn, spec_id)
+
+
+async def _stored_status(conn: psycopg.AsyncConnection, spec_id: int) -> str:
+    cur = await conn.execute("SELECT status FROM specs WHERE id = %s", (spec_id,))
+    return (await cur.fetchone())[0]
 
 
 async def approve_on_last_answer(
@@ -684,7 +713,8 @@ async def approve_on_last_answer(
     in_progress linked tasks is open. Event detail carries `by: decisions_answered`; the event
     keeps `status.to == approved`."""
     spec_id = spec["id"]
-    if spec["status"] not in ("draft", "review") or await open_spec_decisions(conn, spec_id):
+    status = underlying(spec["status"], spec["previous_status"])
+    if status not in ("draft", "review") or await _open_questions(conn, spec_id):
         return False
     cur = await conn.execute(
         "SELECT 1 FROM tasks WHERE id = %s AND spec_id = %s AND step IS NULL", (task_id, spec_id)
@@ -698,19 +728,57 @@ async def approve_on_last_answer(
     )
     if await cur.fetchone() is not None:
         return False
+    status_column = "previous_status" if spec["status"] == "blocked" else "status"
     await conn.execute(
-        "UPDATE specs SET status = 'approved', version = version + 1, updated_at = now()"
-        " WHERE id = %s",
+        f"UPDATE specs SET {status_column} = 'approved', version = version + 1,"
+        " updated_at = now() WHERE id = %s",
         (spec_id,),
     )
     detail: dict[str, Any] = {
         "fields": ["status"],
-        "status": {"from": spec["status"], "to": "approved"},
+        "status": {"from": status, "to": "approved"},
         "by": "decisions_answered",
         "decision_id": decision_id,
     }
+    await sync_blocked(conn, actor, spec_id, queue_start=False)
     await record_spec_update(conn, actor, spec_id, spec, detail, approved=True)
     return True
+
+
+def _columns(changed: dict[str, Any], was_blocked: bool) -> dict[str, Any]:
+    """The columns a PATCH writes: on a blocked spec a new status goes to `previous_status`
+    (the block stays until `sync_blocked`), and archiving clears the block."""
+    columns = dict(changed)
+    if was_blocked and "status" in columns:
+        if columns["status"] == "archived":
+            columns["previous_status"] = None
+        else:
+            columns["previous_status"] = columns.pop("status")
+    return columns
+
+
+async def _moved(
+    conn: psycopg.AsyncConnection, actor: Actor, spec_id: int, old: str, new: str
+) -> None:
+    """The spec moved project: its starts follow and each task (moved by the FK cascade) gets a
+    `project_changed` event."""
+    from agents_taskboard.db.spec_starts import move_spec_starts
+
+    await move_spec_starts(conn, spec_id, old, new)
+    cur = await conn.execute(
+        "UPDATE tasks SET version = version + 1, updated_at = now()"
+        " WHERE spec_id = %s RETURNING id",
+        (spec_id,),
+    )
+    for (task_id,) in sorted(await cur.fetchall()):
+        await append_event(
+            conn,
+            task_id,
+            actor,
+            "project_changed",
+            {"from": old, "to": new, "spec": spec_key(spec_id)},
+        )
+        await notify_changed(conn, task_id)
 
 
 async def patch_spec(  # noqa: C901, PLR0912
@@ -727,11 +795,17 @@ async def patch_spec(  # noqa: C901, PLR0912
     spec row lock in the same transaction; the user and superleaders approve always. A move takes
     the spec's tasks along (FK cascade); each moved task gets a `project_changed` event. One spec
     event per write; an approval records the document versions it approved. Raises NotFound,
-    StaleVersion, UserOnly, DecisionsOpen, NameTaken."""
+    StaleVersion, UserOnly, DecisionsOpen, NameTaken, InvalidRequest.
+
+    `status` compares with and writes the status under a block (S-140): approving a blocked
+    spec sets its remembered status, and it stays blocked while decisions are open; archiving
+    always unblocks. Nobody sets `blocked` directly."""
+    if changes.get("status") == "blocked":
+        raise InvalidRequest("blocked follows open decisions and cannot be set")
     scope, params = scoped(actor, "s.project")
     async with conn.transaction():
         cur = await conn.cursor(row_factory=dict_row).execute(
-            "SELECT s.id, s.version, s.title, s.status, s.labels, s.project,"
+            "SELECT s.id, s.version, s.title, s.status, s.previous_status, s.labels, s.project,"
             " s.assignee_session, s.assignee_slug, s.created_by_session FROM specs s"
             f" WHERE s.id = %s AND s.deleted_at IS NULL{scope} FOR UPDATE",
             (spec_id, *params),
@@ -741,6 +815,8 @@ async def patch_spec(  # noqa: C901, PLR0912
             raise NotFound
         if row["version"] != version:
             raise StaleVersion(row["version"])
+        was_blocked = row["status"] == "blocked"
+        row["status"] = underlying(row["status"], row.pop("previous_status"))
         changed = {k: changes[k] for k in PATCH_FIELDS if k in changes and row[k] != changes[k]}
         if actor.kind == "agent":
             if changed.get("status") == "approved" and not actor.is_superleader:
@@ -758,13 +834,14 @@ async def patch_spec(  # noqa: C901, PLR0912
             return False
         if "assignee_session" in changed:
             changed["assignee_slug"] = changes.get("assignee_slug")
-        assignments = ", ".join(f"{k} = %s" for k in changed)
+        columns = _columns(changed, was_blocked)
+        assignments = ", ".join(f"{k} = %s" for k in columns)
         try:
             async with conn.transaction():
                 await conn.execute(
                     f"UPDATE specs SET {assignments}, version = version + 1, updated_at = now()"
                     " WHERE id = %s",
-                    (*changed.values(), spec_id),
+                    (*columns.values(), spec_id),
                 )
         except psycopg.errors.UniqueViolation:
             raise NameTaken from None
@@ -773,23 +850,9 @@ async def patch_spec(  # noqa: C901, PLR0912
             detail["status"] = {"from": row["status"], "to": changed["status"]}
         if "project" in changed:
             detail["project"] = {"from": row["project"], "to": changed["project"]}
-            from agents_taskboard.db.spec_starts import move_spec_starts
-
-            await move_spec_starts(conn, spec_id, row["project"], changed["project"])
-            cur = await conn.execute(
-                "UPDATE tasks SET version = version + 1, updated_at = now()"
-                " WHERE spec_id = %s RETURNING id",
-                (spec_id,),
-            )
-            for (task_id,) in sorted(await cur.fetchall()):
-                await append_event(
-                    conn,
-                    task_id,
-                    actor,
-                    "project_changed",
-                    {"from": row["project"], "to": changed["project"], "spec": spec_key(spec_id)},
-                )
-                await notify_changed(conn, task_id)
+            await _moved(conn, actor, spec_id, row["project"], changed["project"])
+        if "status" in changed:
+            await sync_blocked(conn, actor, spec_id, queue_start=False)
         await record_spec_update(
             conn,
             actor,
