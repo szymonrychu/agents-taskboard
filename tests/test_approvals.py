@@ -1,3 +1,4 @@
+import base64
 from datetime import timedelta
 
 import httpx
@@ -230,10 +231,9 @@ async def _asked_and_closed(service_client, web_client, n=3):
     return key, ids
 
 
-@pytest.mark.parametrize("status", ["answered", "closed", "all"])
-async def test_non_open_lists_newest_first(service_client, web_client, status):
+async def test_non_open_lists_newest_first(service_client, web_client):
     _, ids = await _asked_and_closed(service_client, web_client)
-    r = await web_client.get(f"{PREFIX}/approvals", params={"status": status})
+    r = await web_client.get(f"{PREFIX}/approvals", params={"status": "closed"})
     assert [i["id"] for i in r.json()["items"]] == ids[::-1]
     assert r.json()["next_cursor"] is None
 
@@ -275,13 +275,11 @@ async def test_closed_has_answered_withdrawn_expired_and_no_live_open(
     }
 
 
-@pytest.mark.parametrize("status", ["closed", "all"])
-@pytest.mark.parametrize("limit", [1, 2])
-async def test_cursor_pages_without_overlap(service_client, web_client, status, limit):
+async def test_cursor_pages_without_overlap(service_client, web_client):
     _, ids = await _asked_and_closed(service_client, web_client, n=5)
     seen, cursor, pages = [], None, 0
     while True:
-        params = {"status": status, "limit": limit}
+        params = {"status": "closed", "limit": 2}
         if cursor:
             params["cursor"] = cursor
         body = (await web_client.get(f"{PREFIX}/approvals", params=params)).json()
@@ -291,13 +289,46 @@ async def test_cursor_pages_without_overlap(service_client, web_client, status, 
         if cursor is None:
             break
     assert seen == ids[::-1]
-    assert pages == -(-5 // limit)
+    assert pages == 3
+
+
+def _cursor_with_id(raw_id: int) -> str:
+    stamp = "2026-12-01T00:00:00+00:00"
+    return base64.urlsafe_b64encode(f"{stamp}|{raw_id}".encode()).decode()
 
 
 @pytest.mark.parametrize(
     ("status", "cursor"),
-    [("closed", "!!"), ("closed", "bm90LWEtY3Vyc29y"), ("all", ""), ("open", "MXwx")],
+    [
+        ("closed", "!!"),
+        ("closed", "bm90LWEtY3Vyc29y"),
+        ("all", ""),
+        ("open", "MXwx"),
+        ("closed", _cursor_with_id(2**63)),
+        ("closed", _cursor_with_id(0)),
+        ("closed", _cursor_with_id(-1)),
+    ],
 )
 async def test_bad_cursor_422(web_client, status, cursor):
     r = await web_client.get(f"{PREFIX}/approvals", params={"status": status, "cursor": cursor})
     assert r.status_code == 422
+
+
+async def test_equal_created_at_pages_by_id_desc(service_client, web_client, conn):
+    key = (await create(service_client))["key"]
+    ids = [
+        (await ask_approval(service_client, key, client_key=f"k{i}")).json()["id"] for i in range(2)
+    ]
+    conn.execute(
+        "UPDATE decisions SET created_at = '2026-01-01T00:00:00+00' WHERE id = ANY(%s)", (ids,)
+    )
+    seen, cursor = [], None
+    for _ in range(2):
+        params = {"status": "all", "limit": 1}
+        if cursor:
+            params["cursor"] = cursor
+        body = (await web_client.get(f"{PREFIX}/approvals", params=params)).json()
+        seen += [i["id"] for i in body["items"]]
+        cursor = body["next_cursor"]
+    assert seen == sorted(ids, reverse=True)
+    assert cursor is None

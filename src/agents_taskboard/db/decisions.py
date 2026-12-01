@@ -389,7 +389,10 @@ def decode_approval_cursor(cursor: str) -> tuple[datetime, int]:
         created_at = datetime.fromisoformat(stamp)
         if created_at.tzinfo is None:
             raise ValueError
-        return created_at, int(raw_id)
+        decision_id = int(raw_id)
+        if not 1 <= decision_id <= 2**63 - 1:
+            raise ValueError
+        return created_at, decision_id
     except (binascii.Error, ValueError, UnicodeDecodeError):
         raise BadCursor("invalid cursor") from None
 
