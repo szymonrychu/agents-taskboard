@@ -34,6 +34,11 @@ def build_approval_router(  # noqa: C901
         if body.expires_in_seconds is not None and body.expires_in_seconds > max_ttl:
             raise ApiError(422, "invalid_request", f"expires_in_seconds: at most {max_ttl}")
         ttl = body.expires_in_seconds or min(repo.DEFAULT_APPROVAL_TTL_SECONDS, max_ttl)
+        answered = None
+        if body.answered is not None:
+            choice = repo.VERDICT_CHOICE[body.answered.verdict]
+            given = {"choice": choice, "label": repo.APPROVAL_OPTIONS[choice]["label"]}
+            answered = {**body.answered.model_dump(), "answer": given}
         try:
             async with pool_of(request).connection() as conn:
                 decision, created = await repo.ask_decision(
@@ -47,6 +52,7 @@ def build_approval_router(  # noqa: C901
                     kind="approval",
                     subject=body.subject,
                     ttl_seconds=ttl,
+                    answered=answered,
                 )
         except tasks_repo.NotFound:
             raise ApiError(404, "not_found", f"no task {key}") from None

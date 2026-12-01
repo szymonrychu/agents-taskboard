@@ -73,6 +73,16 @@
       "ApprovalCreate": {
         "additionalProperties": false,
         "properties": {
+          "answered": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatVerdict"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "client_key": {
             "anyOf": [
               {
@@ -273,6 +283,79 @@
         "title": "AutostartView",
         "type": "object"
       },
+      "ChatAnswer": {
+        "additionalProperties": false,
+        "description": "An answer the user already gave in chat, recorded at ask time.",
+        "properties": {
+          "answer": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Answer",
+            "type": "string"
+          },
+          "answer_ref": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Answer Ref",
+            "type": "string"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "required": [
+          "answer",
+          "answer_ref"
+        ],
+        "title": "ChatAnswer",
+        "type": "object"
+      },
+      "ChatVerdict": {
+        "additionalProperties": false,
+        "properties": {
+          "answer_ref": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Answer Ref",
+            "type": "string"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "verdict": {
+            "enum": [
+              "go",
+              "no_go"
+            ],
+            "title": "Verdict",
+            "type": "string"
+          }
+        },
+        "required": [
+          "verdict",
+          "answer_ref"
+        ],
+        "title": "ChatVerdict",
+        "type": "object"
+      },
       "CommentCreate": {
         "additionalProperties": false,
         "properties": {
@@ -349,6 +432,16 @@
       "DecisionCreate": {
         "additionalProperties": false,
         "properties": {
+          "answered": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatAnswer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "client_key": {
             "anyOf": [
               {

@@ -30,7 +30,14 @@ def build_router(actor_dep: Callable[..., Actor], *, answerable: bool = False) -
         try:
             async with pool_of(request).connection() as conn:
                 decision, created = await repo.ask_decision(
-                    conn, actor, task_id, body.question, body.context, options, body.client_key
+                    conn,
+                    actor,
+                    task_id,
+                    body.question,
+                    body.context,
+                    options,
+                    body.client_key,
+                    answered=repo.chat_answered(options, body.answered),
                 )
         except tasks_repo.NotFound:
             raise ApiError(404, "not_found", f"no task {key}") from None
