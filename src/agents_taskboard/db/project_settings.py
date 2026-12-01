@@ -20,13 +20,19 @@ class AutostartSettings:
     max_active_sessions: int | None
     max_usage_pct: int | None
     updated_at: datetime | None
+    enabled: bool = False
 
     @property
     def configured(self) -> bool:
         return self.max_active_sessions is not None and self.max_usage_pct is not None
 
+    @property
+    def on(self) -> bool:
+        """Autostart runs only while switched on and both limits are set."""
+        return self.enabled and self.configured
 
-_COLUMNS = "project, max_active_sessions, max_usage_pct, updated_at"
+
+_COLUMNS = "project, max_active_sessions, max_usage_pct, updated_at, enabled"
 
 
 async def settings_for(
@@ -59,22 +65,26 @@ async def get_settings(conn: psycopg.AsyncConnection, project: str) -> Autostart
     return (await settings_for(conn, [project]))[project]
 
 
-async def put_settings(
+_PATCHABLE = ("enabled", "max_active_sessions", "max_usage_pct")
+
+
+async def patch_settings(
     conn: psycopg.AsyncConnection,
     project: str,
-    max_active_sessions: int | None,
-    max_usage_pct: int | None,
+    changes: dict[str, bool | int | None],
     updated_by: str | None = None,
 ) -> AutostartSettings:
-    """Upsert the project's limits and wake the notifier (payload: the project)."""
+    """Upsert only the given fields (omitted keeps the stored value; a new row starts from NULL
+    limits and `enabled` false) and wake the notifier (payload: the project)."""
+    fields = [name for name in _PATCHABLE if name in changes]
+    names = ", ".join(["project", *fields, "updated_by"])
+    marks = ", ".join(["%s"] * (len(fields) + 2))
+    sets = "".join(f"{name} = EXCLUDED.{name}, " for name in fields)
     cur = await conn.execute(
-        "INSERT INTO project_settings (project, max_active_sessions, max_usage_pct, updated_by)"
-        " VALUES (%s, %s, %s, %s)"
-        " ON CONFLICT (project) DO UPDATE SET max_active_sessions = EXCLUDED.max_active_sessions,"
-        " max_usage_pct = EXCLUDED.max_usage_pct, updated_by = EXCLUDED.updated_by,"
-        " updated_at = now()"
-        f" RETURNING {_COLUMNS}",
-        (project, max_active_sessions, max_usage_pct, updated_by),
+        f"INSERT INTO project_settings ({names}) VALUES ({marks})"
+        f" ON CONFLICT (project) DO UPDATE SET {sets}updated_by = EXCLUDED.updated_by,"
+        f" updated_at = now() RETURNING {_COLUMNS}",
+        (project, *(changes[name] for name in fields), updated_by),
     )
     await notify(conn, START_CHANNEL, project)
     return AutostartSettings(*(await cur.fetchone()))

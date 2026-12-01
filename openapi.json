@@ -189,10 +189,73 @@
         "title": "ApprovalVerdict",
         "type": "object"
       },
+      "AutostartPatch": {
+        "additionalProperties": false,
+        "description": "A superleader's partial change of a project's autostart: omitted keeps the stored value,\nnull unsets a limit; at least one of the three.",
+        "properties": {
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
+          },
+          "max_active_sessions": {
+            "anyOf": [
+              {
+                "maximum": 1000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Active Sessions"
+          },
+          "max_usage_pct": {
+            "anyOf": [
+              {
+                "maximum": 100.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Usage Pct"
+          },
+          "project": {
+            "title": "Project",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project"
+        ],
+        "title": "AutostartPatch",
+        "type": "object"
+      },
       "AutostartPut": {
         "additionalProperties": false,
-        "description": "Both keys are required; null unsets a limit (autostart stays off until both are set).",
+        "description": "Both limit keys are required; null unsets one (autostart stays off until both are set).\n`enabled` omitted keeps the stored value.",
         "properties": {
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
+          },
           "max_active_sessions": {
             "anyOf": [
               {
@@ -232,6 +295,10 @@
         "properties": {
           "configured": {
             "title": "Configured",
+            "type": "boolean"
+          },
+          "enabled": {
+            "title": "Enabled",
             "type": "boolean"
           },
           "max_active_sessions": {
@@ -277,6 +344,7 @@
           "project",
           "max_active_sessions",
           "max_usage_pct",
+          "enabled",
           "configured",
           "updated_at"
         ],
@@ -1367,6 +1435,10 @@
       "ProjectQueue": {
         "additionalProperties": false,
         "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/QueueItem"
@@ -1419,6 +1491,7 @@
           "project",
           "max_active_sessions",
           "max_usage_pct",
+          "enabled",
           "state",
           "items"
         ],
@@ -3924,6 +3997,64 @@
           }
         },
         "summary": "Get Queue"
+      }
+    },
+    "/taskboard/api/v1/specs/queue/limits": {
+      "patch": {
+        "operationId": "patch_limits_taskboard_api_v1_specs_queue_limits_patch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutostartPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectQueue"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden)"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "invalid request (invalid_request, unknown_project, project_archived, project_mismatch)"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "the orchestrator cannot validate the project (upstream_unavailable)"
+          }
+        },
+        "summary": "Patch Limits"
       }
     },
     "/taskboard/api/v1/specs/queue/{start_id}": {

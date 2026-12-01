@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, Request, Response
 from agents_taskboard.api.actors import DEFAULT_PROJECT, Actor
 from agents_taskboard.api.errors import ApiError
 from agents_taskboard.api.schemas import (
+    AutostartPatch,
     AutostartPut,
     AutostartView,
     ProjectQueue,
@@ -34,7 +35,8 @@ async def project_queues(
     conn: psycopg.AsyncConnection, actor: Actor, project: str | None
 ) -> list[dict[str, Any]]:
     """One entry per project in scope that has queued starts or a settings row. The state is
-    `off` while a limit is unset, `idle` with an empty queue, else the head's hold or `ready`."""
+    `off` unless enabled with both limits set, `idle` with an empty queue, else the head's hold
+    or `ready`."""
     rows = await repo.list_queue(conn, actor, project)
     settings = {s.project: s for s in await settings_repo.list_settings(conn, actor, project)}
     items: dict[str, list[dict[str, Any]]] = {}
@@ -54,7 +56,7 @@ async def project_queues(
     for name in sorted(items.keys() | settings.keys()):
         found = settings.get(name)
         queue = items.get(name, [])
-        if found is None or not found.configured:
+        if found is None or not found.on:
             state = "off"
         elif not queue:
             state = "idle"
@@ -67,6 +69,7 @@ async def project_queues(
                 "project": name,
                 "max_active_sessions": found.max_active_sessions if found else None,
                 "max_usage_pct": found.max_usage_pct if found else None,
+                "enabled": found.enabled if found else False,
                 "state": state,
                 "items": queue,
             }
@@ -74,18 +77,22 @@ async def project_queues(
     return out
 
 
+def updated_by_of(actor: Actor) -> str:
+    return f"agent:{actor.session_id}" if actor.kind == "agent" else f"user:{actor.via}"
+
+
 def settings_view(found: settings_repo.AutostartSettings) -> dict[str, Any]:
     return {
         "project": found.project,
         "max_active_sessions": found.max_active_sessions,
         "max_usage_pct": found.max_usage_pct,
+        "enabled": found.enabled,
         "configured": found.configured,
         "updated_at": found.updated_at,
     }
 
 
-def build_autostart_router(actor_dep: Callable[..., Actor], *, user_routes: bool) -> APIRouter:  # noqa: C901
-    router = APIRouter()
+def _add_queue_routes(router: APIRouter, actor_dep: Callable[..., Actor]) -> None:
     ActorDep = Annotated[Actor, Depends(actor_dep)]
 
     @router.get("/specs/queue", response_model=SpecQueue)
@@ -94,6 +101,23 @@ def build_autostart_router(actor_dep: Callable[..., Actor], *, user_routes: bool
     ) -> dict[str, Any]:
         async with pool_of(request).connection() as conn:
             return {"projects": await project_queues(conn, actor, project)}
+
+    @router.patch("/specs/queue/limits", response_model=ProjectQueue)
+    async def patch_limits(
+        body: AutostartPatch, request: Request, actor: ActorDep
+    ) -> dict[str, Any]:
+        require_user_or_superleader(actor, "changes the autostart limits")
+        if body.project != DEFAULT_PROJECT:
+            await request.app.state.projects.require_active(body.project)
+        changes = body.model_dump(exclude_unset=True, exclude={"project"})
+        async with pool_of(request).connection() as conn:
+            await settings_repo.patch_settings(conn, body.project, changes, updated_by_of(actor))
+            (queue,) = await project_queues(conn, actor, body.project)
+        return queue
+
+
+def _add_move_route(router: APIRouter, actor_dep: Callable[..., Actor]) -> None:
+    ActorDep = Annotated[Actor, Depends(actor_dep)]
 
     @router.post("/specs/queue/{start_id}/move", response_model=ProjectQueue)
     async def move_start(
@@ -125,40 +149,53 @@ def build_autostart_router(actor_dep: Callable[..., Actor], *, user_routes: bool
             await notify_spec_changed(conn, spec_id)
         return queue
 
+
+def _add_user_routes(router: APIRouter, actor_dep: Callable[..., Actor]) -> None:
+    ActorDep = Annotated[Actor, Depends(actor_dep)]
+
+    @router.delete("/specs/queue/{start_id}", status_code=204)
+    async def remove_start(start_id: int, request: Request, actor: ActorDep) -> Response:
+        async with pool_of(request).connection() as conn:
+            if await repo.get_scoped(conn, actor, start_id) is None:
+                raise ApiError(404, "not_found", f"no queued start {start_id}")
+            try:
+                spec_id = await repo.remove(conn, start_id)
+            except repo.NotQueued:
+                raise ApiError(409, "not_queued", "the start is not in the queue") from None
+            await append_spec_event(
+                conn, spec_id, actor, "implementation_trigger_removed", {"start_id": start_id}
+            )
+            await notify_spec_changed(conn, spec_id)
+        return Response(status_code=204)
+
+    @router.get("/projects/{slug}/autostart", response_model=AutostartView)
+    # actor_dep is the auth gate for the route, the value itself is unused
+    async def get_autostart(slug: str, request: Request, actor: ActorDep) -> dict[str, Any]:
+        async with pool_of(request).connection() as conn:
+            return settings_view(await settings_repo.get_settings(conn, slug))
+
+    @router.put("/projects/{slug}/autostart", response_model=AutostartView)
+    # the actor is recorded as updated_by
+    async def put_autostart(
+        slug: str, body: AutostartPut, request: Request, actor: ActorDep
+    ) -> dict[str, Any]:
+        if slug != DEFAULT_PROJECT:
+            await request.app.state.projects.require_active(slug)
+        changes: dict[str, bool | int | None] = {
+            "max_active_sessions": body.max_active_sessions,
+            "max_usage_pct": body.max_usage_pct,
+        }
+        if body.enabled is not None:
+            changes["enabled"] = body.enabled
+        async with pool_of(request).connection() as conn:
+            saved = await settings_repo.patch_settings(conn, slug, changes, updated_by_of(actor))
+        return settings_view(saved)
+
+
+def build_autostart_router(actor_dep: Callable[..., Actor], *, user_routes: bool) -> APIRouter:
+    router = APIRouter()
+    _add_queue_routes(router, actor_dep)
+    _add_move_route(router, actor_dep)
     if user_routes:
-
-        @router.delete("/specs/queue/{start_id}", status_code=204)
-        async def remove_start(start_id: int, request: Request, actor: ActorDep) -> Response:
-            async with pool_of(request).connection() as conn:
-                if await repo.get_scoped(conn, actor, start_id) is None:
-                    raise ApiError(404, "not_found", f"no queued start {start_id}")
-                try:
-                    spec_id = await repo.remove(conn, start_id)
-                except repo.NotQueued:
-                    raise ApiError(409, "not_queued", "the start is not in the queue") from None
-                await append_spec_event(
-                    conn, spec_id, actor, "implementation_trigger_removed", {"start_id": start_id}
-                )
-                await notify_spec_changed(conn, spec_id)
-            return Response(status_code=204)
-
-        @router.get("/projects/{slug}/autostart", response_model=AutostartView)
-        # actor_dep is the auth gate for the route, the value itself is unused
-        async def get_autostart(slug: str, request: Request, actor: ActorDep) -> dict[str, Any]:
-            async with pool_of(request).connection() as conn:
-                return settings_view(await settings_repo.get_settings(conn, slug))
-
-        @router.put("/projects/{slug}/autostart", response_model=AutostartView)
-        # actor_dep is the auth gate for the route, the value itself is unused
-        async def put_autostart(
-            slug: str, body: AutostartPut, request: Request, actor: ActorDep
-        ) -> dict[str, Any]:
-            if slug != DEFAULT_PROJECT:
-                await request.app.state.projects.require_active(slug)
-            async with pool_of(request).connection() as conn:
-                saved = await settings_repo.put_settings(
-                    conn, slug, body.max_active_sessions, body.max_usage_pct
-                )
-            return settings_view(saved)
-
+        _add_user_routes(router, actor_dep)
     return router
