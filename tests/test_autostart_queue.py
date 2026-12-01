@@ -72,7 +72,12 @@ def add_session(fake: FakeOrchestrator, project: str, desired: str = "active") -
 
 
 async def queued(
-    pool, name: str, preset_id: str | None, project: str = "a", gate: bool = False
+    pool,
+    name: str,
+    preset_id: str | None,
+    project: str = "a",
+    gate: bool = False,
+    trigger: str = "approval",
 ) -> tuple[int, int, int | None]:
     """One spec with a queued start; returns (spec id, start id, gate task id)."""
     async with pool.connection() as conn:
@@ -91,7 +96,7 @@ async def queued(
             )
             task_id = (await cur.fetchone())[0]
         event_id = await append_spec_event(conn, spec_id, USER, "spec_updated", {})
-        start_id = await repo.insert_start(conn, spec_id, event_id, project)
+        start_id = await repo.insert_start(conn, spec_id, event_id, project, trigger=trigger)
         await repo.enqueue(conn, start_id, None)
     return spec_id, start_id, task_id
 
@@ -540,3 +545,28 @@ async def test_unapproved_spec_row_is_removed_not_started(
         {"start_id": a, "reason": "spec_not_approved"}
     ]
     assert row(conn, b)[0] == "queued"
+
+
+async def test_answer_start_resumes_with_project_default_preset(pool, conn, fake, client, presets):
+    default = str(fake.add_preset("dflt", is_default=True, project="a").id)
+    spec_id, a, gate_id = await queued(pool, "a", None, gate=True, trigger="answer")
+    await configure(pool, "a", 2, 90)
+    assert await run(pool, client, presets) is True
+    (session,) = created(fake)
+    assert session["preset_id"] == default
+    key = spec_key(spec_id)
+    prompt = start_prompt(key, f"{PUBLIC}/specs/{key}", f"T-{gate_id}", "answer")
+    assert prompt.startswith(f"All decisions on spec {key} were answered")
+    (msg,) = fake.messages.values()
+    assert msg["text"] == f"{prompt}\n\n{marker(MARKER_KIND, a)}"
+
+
+async def test_blocked_approved_spec_start_is_kept(pool, conn, fake, client, presets, preset):
+    spec_id, a, _ = await queued(pool, "a", preset)
+    conn.execute(
+        "UPDATE specs SET status = 'blocked', previous_status = 'approved' WHERE id = %s",
+        (spec_id,),
+    )
+    await configure(pool, "a", 5, 90)
+    assert await run(pool, client, presets) is True
+    assert row(conn, a)[:2] == ("handled", "started")

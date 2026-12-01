@@ -639,7 +639,7 @@ async def test_agent_approve_409_open_decision_on_task(service_client):
     assert error["message"] == "open decisions on linked tasks"
     assert error["decisions"] == [{"task": own, "id": d1, "question": "Q?"}]
     r = await service_client.get(f"{SPECS}/{key}", headers=agent())
-    assert r.json()["status"] == "draft"
+    assert (r.json()["status"], r.json()["previous_status"]) == ("blocked", "draft")
 
 
 async def test_agent_approve_409_open_decision_on_step(service_client):
@@ -687,7 +687,7 @@ async def test_superleader_approves_with_open_decisions(service_client):
     await ask(service_client, await add_task(service_client, key))
     r = await approve(service_client, key, headers=agent())
     assert r.status_code == 200, r.text
-    assert r.json()["status"] == "approved"
+    assert (r.json()["status"], r.json()["previous_status"]) == ("blocked", "approved")
 
 
 async def test_user_approves_with_open_decisions(service_client, web_client):
@@ -704,7 +704,11 @@ async def test_agent_reapprove_is_noop(service_client, web_client):
     await ask(service_client, await add_task(service_client, key))
     r = await approve(service_client, key, version=2)
     assert r.status_code == 200, r.text
-    assert (r.json()["status"], r.json()["version"]) == ("approved", 2)
+    assert (r.json()["status"], r.json()["previous_status"], r.json()["version"]) == (
+        "blocked",
+        "approved",
+        2,
+    )
 
 
 async def test_other_spec_and_unlinked_decisions_do_not_block(service_client):
@@ -770,5 +774,6 @@ async def test_open_approval_does_not_block_gate_or_approve(service_client, web_
     )
     assert r.status_code == 409 and r.json()["error"]["code"] == "decisions_open"
     await web_client.post(f"{TASKS}/{other}/decisions/{q}/answer", json={"choice": 0})
-    # the last answer approves the spec; the open approval did not block it
-    assert (await web_client.get(f"{SPECS}/{key}")).json()["status"] == "approved"
+    # the last answer approves the spec; the open approval keeps it blocked over approved
+    spec = (await web_client.get(f"{SPECS}/{key}")).json()
+    assert (spec["status"], spec["previous_status"]) == ("blocked", "approved")

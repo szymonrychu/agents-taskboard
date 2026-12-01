@@ -767,23 +767,25 @@ async def gate_task_id(conn: psycopg.AsyncConnection, spec_id: int) -> int | Non
 
 
 async def get_gate(conn: psycopg.AsyncConnection, actor: Actor, spec_id: int) -> dict[str, Any]:
-    """The spec's gate (T-116 Q2 A, Q3 A): status, the versions of the current approval (null
-    unless approved), the gate task and its decisions other than withdrawn ones. `gate` is
+    """The spec's gate (T-116 Q2 A, Q3 A): status (the one under a block, S-140), the versions
+    of the current approval (null unless approved), the gate task and its decisions other than
+    withdrawn ones. `gate` is
     `none` with no such decision, `waiting` with an open one, `open` when all are answered;
-    `approved` never gates. `approvable` is true when no decision on the spec's open or
-    in_progress linked tasks is open; `open_decisions` lists them (T-189). Raises NotFound
-    (also outside the actor's projects)."""
+    `approved` (also blocked over approved) never gates. `approvable` is true when no decision
+    on the spec's open or in_progress linked tasks is open; `open_decisions` lists them (T-189).
+    Raises NotFound (also outside the actor's projects)."""
     scope, params = scoped(actor, "s.project")
     cur = await conn.execute(
-        f"SELECT s.status FROM specs s WHERE s.id = %s AND s.deleted_at IS NULL{scope}",
+        "SELECT coalesce(s.previous_status, s.status) FROM specs s"
+        f" WHERE s.id = %s AND s.deleted_at IS NULL{scope}",
         (spec_id, *params),
     )
     row = await cur.fetchone()
     if row is None:
         raise NotFound
-    status = row[0]
+    (under,) = row
     approved_versions = None
-    if status == "approved":
+    if under == "approved":
         cur = await conn.execute(
             "SELECT detail -> 'versions' FROM events WHERE spec_id = %s AND kind = 'spec_updated'"
             " AND detail -> 'status' ->> 'to' = 'approved' ORDER BY id DESC LIMIT 1",
@@ -809,12 +811,12 @@ async def get_gate(conn: psycopg.AsyncConnection, actor: Actor, spec_id: int) ->
     open_ = await specs.open_spec_decisions(conn, spec_id)
     return {
         "key": specs.spec_key(spec_id),
-        "status": status,
+        "status": under,
         "approved_versions": approved_versions,
         "gate_task": None if gate_id is None else task_key(gate_id),
         "decisions": decisions,
         "gate": gate,
-        "approved": status == "approved",
+        "approved": under == "approved",
         "approvable": not open_,
         "open_decisions": open_,
     }

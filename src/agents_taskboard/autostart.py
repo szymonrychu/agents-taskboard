@@ -58,6 +58,14 @@ def nudge_text(spec_key: str, public_url: str) -> str:
     )
 
 
+def resume_text(spec_key: str, public_url: str) -> str:
+    """The nudge of a live spec session after the last answer (S-140 Q10): a key and a link."""
+    return (
+        f"All decisions on {spec_key} answered - continue implementation:"
+        f" {public_url}/specs/{spec_key}"
+    )
+
+
 def spec_url(public_url: str, key: str) -> str:
     return f"{public_url.rstrip('/')}/specs/{key}"
 
@@ -67,8 +75,20 @@ def start_slug(spec_id: int, ordinal: int) -> str:
     return f"spec-s-{spec_id}-impl-{ordinal}"
 
 
-def start_prompt(spec_key: str, spec_url: str, gate_task_key: str | None) -> str:
-    """The whole start prompt: keys, a link and fixed workflow text, never any spec content."""
+def start_prompt(
+    spec_key: str, spec_url: str, gate_task_key: str | None, trigger: str = "approval"
+) -> str:
+    """The whole start prompt: keys, a link and fixed workflow text, never any spec content. An
+    `answer` start resumes an implementation that waited on decisions."""
+    if trigger == "answer":
+        return (
+            f"All decisions on spec {spec_key} were answered and nobody is implementing it:"
+            f" {spec_url}. Gate task: {gate_task_key or 'none'}. Resume its implementation in the"
+            " workbench superpowers flow without asking again: claim the gate task, pull the spec"
+            " and its plan, read the answers, continue from the first unfinished step with"
+            " superpowers:subagent-driven-development, reviews, release and deploy, the final"
+            " review with retro.md, archive the spec, close the task, then self-close."
+        )
     return (
         f"Spec {spec_key} was approved and is yours to implement: {spec_url}."
         f" Gate task: {gate_task_key or 'none'}. Follow the workbench superpowers flow without"
@@ -101,6 +121,47 @@ class _MessageStore:
         return True
 
 
+async def _candidates(conn, start: SpecStart, spec: dict) -> list[str]:
+    """Every session that may already work on the spec (S-140 Q9), most specific first: the
+    spec's assignee, its creator, its gate task's assignee, the start's asking session and the
+    session of its last started start."""
+    gate = await gate_task_id(conn, start.spec_id)
+    gate_assignee = None
+    if gate is not None:
+        cur = await conn.execute("SELECT assignee_session FROM tasks WHERE id = %s", (gate,))
+        gate_assignee = (await cur.fetchone())[0]
+    cur = await conn.execute(
+        "SELECT session_id FROM spec_starts WHERE spec_id = %s AND session_id IS NOT NULL"
+        " ORDER BY ordinal DESC LIMIT 1",
+        (start.spec_id,),
+    )
+    last = await cur.fetchone()
+    found = (
+        spec["assignee_session"],
+        spec["created_by_session"],
+        gate_assignee,
+        start.owner_session,
+        last[0] if last else None,
+    )
+    return list(dict.fromkeys(c for c in found if c is not None))
+
+
+async def live_spec_session(
+    client: OrchestratorClient, spec_id: int, candidates: list[str]
+) -> str | None:
+    """The first live (desired active) candidate, else a live session named
+    `spec-s-<id>-impl-*`; None when no session works on the spec. The orchestrator has no
+    filter by slug prefix, so the prefix check reads the whole session list (one call)."""
+    for session_id in candidates:
+        if await running_session(client, session_id) is not None:
+            return session_id
+    prefix = f"spec-s-{spec_id}-impl-"
+    for session in await client.list_sessions():
+        if session.slug.startswith(prefix) and session.desired == "active":
+            return str(session.id)
+    return None
+
+
 async def handle_new(
     pool: AsyncConnectionPool,
     client: OrchestratorClient,
@@ -109,14 +170,17 @@ async def handle_new(
     backoff_max: float,
 ) -> bool | None:
     """Handle one due `new` start. None: nothing due; True: the row moved on (nudged, queued or
-    failed); False: the orchestrator failed, the row stays `new` on its own retry schedule."""
+    failed); False: the orchestrator failed, the row stays `new` on its own retry schedule. A
+    live spec session (any candidate, S-140 Q9) is nudged instead of starting one; an answer
+    start nudges it to continue (Q10)."""
     failed = None
     async with pool.connection() as conn:
         start = await spec_starts.claim_new(conn)
         if start is None:
             return None
         cur = await conn.cursor(row_factory=dict_row).execute(
-            "SELECT assignee_session, created_by_session, status FROM specs"
+            "SELECT assignee_session, created_by_session,"
+            " coalesce(previous_status, status) AS status FROM specs"
             " WHERE id = %s AND deleted_at IS NULL",
             (start.spec_id,),
         )
@@ -130,12 +194,16 @@ async def handle_new(
         owner = await spec_owner(
             conn, start.spec_id, spec["assignee_session"], spec["created_by_session"]
         )
+        candidates = await _candidates(conn, start, spec)
         try:
             nudged = None
-            if owner is not None and await running_session(client, owner) is not None:
+            live = await live_spec_session(client, start.spec_id, candidates)
+            if live is not None:
+                owner = live
                 store = _MessageStore()
                 run = RunRef(start.id, "", "", None, None, datetime.now(UTC))
-                text = nudge_text(spec_key(start.spec_id), public_url.rstrip("/"))
+                write = resume_text if start.trigger == "answer" else nudge_text
+                text = write(spec_key(start.spec_id), public_url.rstrip("/"))
                 nudged = await deliver(
                     client, store, run, owner, text, marker(MARKER_KIND, start.id)
                 )
@@ -150,7 +218,7 @@ async def handle_new(
                         conn, start.spec_id, AUTOSTART_ACTOR, "implementation_triggered", detail
                     )
             else:
-                position = await spec_starts.enqueue(conn, start.id, owner)
+                position = await spec_starts.enqueue(conn, start.id, start.owner_session or owner)
                 detail = {"start_id": start.id, "project": start.project, "position": position}
                 await append_spec_event(
                     conn, start.spec_id, AUTOSTART_ACTOR, "implementation_queued", detail
@@ -198,7 +266,8 @@ async def _dispatch_start(  # noqa: PLR0911
     key = spec_key(start.spec_id)
     async with pool.connection() as conn:
         gate = await gate_task_id(conn, start.spec_id)
-    prompt = start_prompt(key, spec_url(public_url, key), None if gate is None else task_key(gate))
+    gate_key = None if gate is None else task_key(gate)
+    prompt = start_prompt(key, spec_url(public_url, key), gate_key, start.trigger)
     store = SpecStartStore(pool)
     run = RunRef(
         start.id, start.slug, start.preset_id, start.session_id, start.message_id, start.updated_at
@@ -328,7 +397,8 @@ async def _serve_project(  # noqa: C901, PLR0911
             await spec_starts.set_hold(conn, head.id, hold)
             return False
         cur = await conn.execute(
-            "SELECT preset_id, status FROM specs WHERE id = %s AND deleted_at IS NULL",
+            "SELECT preset_id, coalesce(previous_status, status) FROM specs"
+            " WHERE id = %s AND deleted_at IS NULL",
             (head.spec_id,),
         )
         spec = await cur.fetchone()

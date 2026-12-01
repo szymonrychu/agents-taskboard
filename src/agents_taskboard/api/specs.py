@@ -133,6 +133,7 @@ def build_spec_router(actor_dep: Callable[..., Actor], *, user_routes: bool) -> 
         status: SpecStatus | None = None,
         label: Annotated[list[str] | None, Query()] = None,
         name: str | None = None,
+        blocked: bool | None = None,
         limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = 50,
         cursor: str | None = None,
     ) -> dict[str, Any]:
@@ -149,6 +150,7 @@ def build_spec_router(actor_dep: Callable[..., Actor], *, user_routes: bool) -> 
                     status=status,
                     labels=labels,
                     name=name,
+                    blocked=blocked,
                     limit=limit,
                     cursor=cursor,
                 )

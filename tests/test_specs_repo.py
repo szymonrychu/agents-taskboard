@@ -203,7 +203,7 @@ async def test_version_after_approved_returns_to_review(pool, conn):
     await put(pool, spec_id_of(spec), base=1)
     async with pool.connection() as c:
         got = await repo.get_spec(c, AGENT, spec_id_of(spec))
-    assert got["status"] == "review"
+    assert (got["status"], got["previous_status"]) == ("blocked", "review")
 
 
 async def test_get_spec_is_scoped(pool):
