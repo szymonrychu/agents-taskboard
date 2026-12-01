@@ -1,6 +1,7 @@
 """Approval queues one spec_starts row (S-51 Q2, Q5)."""
 
 import pytest
+from helpers import post_spec, post_task
 from test_api_steps import ask, make_spec
 from test_api_tasks import TASKS, agent
 from test_scope import ORCH, orchestrator
@@ -90,7 +91,7 @@ async def test_superleader_non_owner_inserts_row(service_client, conn):
 
 async def test_decisions_open_inserts_nothing(service_client, conn):
     key = await make_spec(service_client)
-    r = await service_client.post(TASKS, json={"title": "own", "spec": key}, headers=agent(OWNER))
+    r = await post_task(service_client, json={"title": "own", "spec": key}, headers=agent(OWNER))
     await ask(service_client, r.json()["key"])
     headers = agent(OWNER, projects=conn.execute("SELECT project FROM specs").fetchone()[0])
     r = await approve(service_client, key, headers)
@@ -99,9 +100,9 @@ async def test_decisions_open_inserts_nothing(service_client, conn):
 
 
 async def test_owner_falls_back_to_gate_task_assignee(web_client, service_client, conn):
-    r = await web_client.post(SPECS, json={"name": "u", "title": "t"})
+    r = await post_spec(web_client, json={"name": "u", "title": "t"})
     key = r.json()["key"]
-    r = await web_client.post(TASKS, json={"title": "gate", "spec": key})
+    r = await post_task(web_client, json={"title": "gate", "spec": key})
     assert r.status_code == 201, r.text
     conn.execute("UPDATE tasks SET assignee_session = %s", (GATE,))
     spec = (await web_client.get(f"{SPECS}/{key}")).json()
@@ -185,7 +186,7 @@ async def test_project_move_takes_new_and_queued_starts_along(service_client, we
 async def _gate_spec(service_client, web_client, status="draft", questions=1):
     """A spec in `status` whose gate task has `questions` open questions: (key, task, ids)."""
     key = await make_spec(service_client)
-    r = await service_client.post(TASKS, json={"title": "own", "spec": key}, headers=agent())
+    r = await post_task(service_client, json={"title": "own", "spec": key}, headers=agent())
     task = r.json()["key"]
     ids = [await ask(service_client, task, f"Q{i}?") for i in range(questions)]
     if status != "draft":
@@ -284,7 +285,7 @@ async def test_answer_without_trigger_approves_nothing(service_client, web_clien
 
 async def test_last_answer_on_second_non_step_task_approves(service_client, web_client, conn):
     key, task, (d1,) = await _gate_spec(service_client, web_client)
-    r = await service_client.post(TASKS, json={"title": "two", "spec": key}, headers=agent())
+    r = await post_task(service_client, json={"title": "two", "spec": key}, headers=agent())
     second = r.json()["key"]
     d2 = await ask(service_client, second, "Q2?")
     assert (await _answer(web_client, task, d1)).status_code == 200

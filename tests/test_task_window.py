@@ -1,5 +1,7 @@
 """GET /tasks/{key} windows: newest-N events and comments with id cursors, plus totals."""
 
+from helpers import post_task
+
 from agents_taskboard.api.app import PREFIX
 
 AUTH = {
@@ -12,7 +14,7 @@ TASKS = f"{PREFIX}/tasks"
 
 
 async def big(client, conn, events: int = 150, comments: int = 60) -> str:
-    r = await client.post(TASKS, json={"title": "big"}, headers=AUTH)
+    r = await post_task(client, json={"title": "big"}, headers=AUTH)
     key = r.json()["key"]
     task_id = int(key[2:])
     conn.execute("DELETE FROM events WHERE task_id = %s", (task_id,))

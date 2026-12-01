@@ -7,6 +7,7 @@ import httpx
 import pytest
 import uvicorn
 from agents_common.db import listen
+from helpers import post_spec
 from test_api_tasks import PREFIX, TASKS, agent, create
 from test_scope import ORCH, orchestrator
 
@@ -227,9 +228,9 @@ async def open_stream_at(app, base: str, headers=None, params=None) -> AsyncIter
 
 
 async def make_spec(service_client, headers=None, name="s") -> str:
-    r = await service_client.post(
-        SPECS,
-        json={"name": name, "title": "t", "docs": [{"path": "plan.md", "body": "b"}]},
+    r = await post_spec(
+        service_client,
+        json={"name": name, "title": "t"},
         headers=headers or agent(),
     )
     assert r.status_code == 201, r.text
@@ -372,8 +373,8 @@ async def test_reset_when_id_below_oldest(web_app, service_client, conn):
 
 async def test_replay_respects_project_filter(web_app, service_client, conn):
     service_client.app.state.projects = ProjectLookup(ORCH, "t", transport=orchestrator())
-    a = (await create(service_client, agent(projects="a"), project="a"))["key"]
-    b = (await create(service_client, agent(projects="b"), project="b"))["key"]
+    a = (await create(service_client, agent(projects="a"), project="a", kind="idea"))["key"]
+    b = (await create(service_client, agent(projects="b"), project="b", kind="idea"))["key"]
     await make_spec(service_client, agent(projects="a"), name="sa")
     mark = 0
     await comment(service_client, a, agent(projects="a"))

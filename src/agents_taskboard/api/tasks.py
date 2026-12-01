@@ -108,6 +108,10 @@ def build_router(actor_dep: Callable[..., Actor]) -> APIRouter:  # noqa: C901, P
         else:
             project = body.project or actor.default_project()
         await require_target(request, actor, project)
+        if body.kind == "task" and spec_id is None:
+            raise ApiError(
+                422, "spec_required", "a task needs a spec: create the spec first, then the task"
+            )
         new = repo.NewTask(
             title=body.title,
             body=body.body,

@@ -2,6 +2,7 @@
 gate per T-116 Q2 A and Q3 A)."""
 
 import pytest
+from helpers import post_spec, post_task, valid_docs
 from test_api_tasks import S1, S2, TASKS, agent
 from test_scope import ORCH, orchestrator
 
@@ -19,9 +20,9 @@ def fake_projects(service_client, web_client, delegate_client):
 
 
 async def make_spec(client, body: str = "# Plan\n", name: str = "plan-a") -> str:
-    r = await client.post(
-        SPECS,
-        json={"name": name, "title": "A plan", "docs": [{"path": "plan.md", "body": body}]},
+    r = await post_spec(
+        client,
+        json={"name": name, "title": "A plan", "docs": valid_docs(body, mermaid_first=True)},
         headers=agent(),
     )
     assert r.status_code == 201, r.text
@@ -266,7 +267,7 @@ async def test_task_deps(service_client):
         f"{TASKS}/{k1}/deps", json={"depends_on": ["T-999999"]}, headers=agent()
     )
     assert err(r) == (422, "invalid_request")
-    other = await service_client.post(TASKS, json={"title": "plain"}, headers=agent())
+    other = await post_task(service_client, json={"title": "plain"}, headers=agent())
     r = await service_client.put(
         f"{TASKS}/{other.json()['key']}/deps", json={"depends_on": [k1]}, headers=agent()
     )
@@ -340,7 +341,7 @@ async def test_patch_step_body_cap_413(service_client):
         f"{TASKS}/{k1}", json={"version": 1, "body": "x" * STEP_CAP}, headers=agent()
     )
     assert r.status_code == 200
-    plain = await service_client.post(TASKS, json={"title": "plain"}, headers=agent())
+    plain = await post_task(service_client, json={"title": "plain"}, headers=agent())
     r = await service_client.patch(
         f"{TASKS}/{plain.json()['key']}",
         json={"version": 1, "body": "x" * (STEP_CAP + 1)},
@@ -350,7 +351,7 @@ async def test_patch_step_body_cap_413(service_client):
 
 
 async def test_task_json_carries_step_fields(service_client):
-    plain = await service_client.post(TASKS, json={"title": "plain"}, headers=agent())
+    plain = await post_task(service_client, json={"title": "plain"}, headers=agent())
     task = plain.json()
     assert (task["step"], task["refs"], task["model"], task["depends_on"]) == (None, [], None, [])
     key = await make_spec(service_client)
@@ -396,7 +397,7 @@ async def test_gate_states(service_client, web_client):
         "approvable": True,
         "open_decisions": [],
     }
-    r = await service_client.post(TASKS, json={"title": "own", "spec": key}, headers=agent())
+    r = await post_task(service_client, json={"title": "own", "spec": key}, headers=agent())
     own = r.json()["key"]
     g = await gate(service_client, key)
     assert (g["gate_task"], g["gate"], g["decisions"]) == (own, "none", [])
@@ -425,7 +426,7 @@ async def test_gate_states(service_client, web_client):
 
 async def test_gate_only_withdrawn_is_none(service_client):
     key = await make_spec(service_client)
-    r = await service_client.post(TASKS, json={"title": "own", "spec": key}, headers=agent())
+    r = await post_task(service_client, json={"title": "own", "spec": key}, headers=agent())
     own = r.json()["key"]
     d1 = await ask(service_client, own)
     await service_client.post(
@@ -439,13 +440,13 @@ async def test_gate_only_withdrawn_is_none(service_client):
 
 async def test_gate_approved_independent_of_gate(service_client, web_client):
     key = await make_spec(service_client)
-    r = await service_client.post(TASKS, json={"title": "own", "spec": key}, headers=agent())
+    r = await post_task(service_client, json={"title": "own", "spec": key}, headers=agent())
     await ask(service_client, r.json()["key"])
     r = await web_client.patch(f"{SPECS}/{key}", json={"version": 1, "status": "approved"})
     assert r.status_code == 200, r.text
     g = await gate(service_client, key)
     assert (g["status"], g["approved"], g["gate"]) == ("approved", True, "waiting")
-    assert g["approved_versions"] == {"plan.md": 1}
+    assert g["approved_versions"] == {"plan.md": 1, "research.md": 1}
     r = await service_client.put(
         f"{SPECS}/{key}/docs/plan.md", json={"body": "v2", "base_version": 1}, headers=agent()
     )
@@ -456,8 +457,8 @@ async def test_gate_approved_independent_of_gate(service_client, web_client):
 
 async def test_gate_task_is_lowest_non_step_not_dropped(service_client):
     key = await make_spec(service_client)
-    r1 = await service_client.post(TASKS, json={"title": "first", "spec": key}, headers=agent())
-    r2 = await service_client.post(TASKS, json={"title": "second", "spec": key}, headers=agent())
+    r1 = await post_task(service_client, json={"title": "first", "spec": key}, headers=agent())
+    r2 = await post_task(service_client, json={"title": "second", "spec": key}, headers=agent())
     assert (await gate(service_client, key))["gate_task"] == r1.json()["key"]
     await service_client.patch(
         f"{TASKS}/{r1.json()['key']}", json={"version": 1, "status": "dropped"}, headers=agent()
@@ -612,7 +613,7 @@ def approve(client, key, version=1, headers=None):
 
 
 async def add_task(client, key, title="own") -> str:
-    r = await client.post(TASKS, json={"title": title, "spec": key}, headers=agent())
+    r = await post_task(client, json={"title": title, "spec": key}, headers=agent())
     assert r.status_code == 201, r.text
     return r.json()["key"]
 
@@ -625,7 +626,7 @@ async def test_agent_approve_without_decisions_200(service_client, conn):
     detail = conn.execute(
         "SELECT detail FROM events WHERE kind = 'spec_updated' ORDER BY id DESC LIMIT 1"
     ).fetchone()[0]
-    assert detail["versions"] == {"plan.md": 1}
+    assert detail["versions"] == {"plan.md": 1, "research.md": 1}
 
 
 async def test_agent_approve_409_open_decision_on_task(service_client):
@@ -710,7 +711,7 @@ async def test_other_spec_and_unlinked_decisions_do_not_block(service_client):
     key = await make_spec(service_client)
     other = await make_spec(service_client, name="plan-b")
     await ask(service_client, await add_task(service_client, other))
-    r = await service_client.post(TASKS, json={"title": "free"}, headers=agent())
+    r = await post_task(service_client, json={"title": "free"}, headers=agent())
     await ask(service_client, r.json()["key"])
     assert (await approve(service_client, key)).status_code == 200
 
@@ -743,7 +744,7 @@ async def test_gate_approvable_and_open_decisions(service_client, web_client):
 async def test_open_approval_does_not_block_gate_or_approve(service_client, web_client):
     key = await make_spec(service_client)
     own = (
-        await service_client.post(TASKS, json={"title": "own", "spec": key}, headers=agent())
+        await post_task(service_client, json={"title": "own", "spec": key}, headers=agent())
     ).json()["key"]
     r = await service_client.post(
         f"{TASKS}/{own}/approvals", json={"title": "deploy?"}, headers=agent()
@@ -758,7 +759,7 @@ async def test_open_approval_does_not_block_gate_or_approve(service_client, web_
     )
     # a question on a second linked task; its answer is the last one (S-78)
     other = (
-        await service_client.post(TASKS, json={"title": "other", "spec": key}, headers=agent())
+        await post_task(service_client, json={"title": "other", "spec": key}, headers=agent())
     ).json()["key"]
     q = await ask(service_client, other, "Q1?")
     assert (await gate(service_client, key))["approvable"] is False

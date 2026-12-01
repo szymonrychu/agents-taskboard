@@ -4,6 +4,7 @@ import json
 
 import httpx
 from conftest import BASE_URL, DELEGATE_TOKEN
+from helpers import post_task
 from test_api_tasks import S1, TASKS, agent, create
 from test_approvals import ask_approval
 from test_decisions import OPTS, WITHDRAW, ask, dec_url
@@ -33,7 +34,7 @@ async def test_delegate_token_lists_tasks(delegate_client):
 
 
 async def test_create_patch_comment_todo_act_as_user(delegate_client, conn):
-    r = await delegate_client.post(TASKS, json={"title": "t", "client_key": "k"})
+    r = await post_task(delegate_client, json={"title": "t", "client_key": "k"})
     assert r.status_code == 201
     task = r.json()
     key = task["key"]
@@ -63,7 +64,7 @@ async def test_create_patch_comment_todo_act_as_user(delegate_client, conn):
 async def test_answer_works_enqueues_asking_session_notice_second_answer_409(
     delegate_client, service_client, conn
 ):
-    task = (await service_client.post(TASKS, json={"title": "t"}, headers=agent())).json()
+    task = (await post_task(service_client, json={"title": "t"}, headers=agent())).json()
     key = task["key"]
     r = await ask(service_client, key, options=OPTS)
     assert r.status_code == 201
@@ -82,7 +83,7 @@ async def test_answer_works_enqueues_asking_session_notice_second_answer_409(
 
 async def test_stream_emits_task_changed(settings, pool, delegate_client):
     app = create_delegate_app(settings, pool, stream_poll_seconds=0.2)
-    key = (await delegate_client.post(TASKS, json={"title": "t"})).json()["key"]
+    key = (await post_task(delegate_client, json={"title": "t"})).json()["key"]
     async with serve(app) as base, open_stream(app, base, DELEGATE_TOKEN) as sse:
         r = await delegate_client.post(f"{TASKS}/{key}/comments", json={"body": "hi"})
         assert r.status_code == 201
@@ -99,7 +100,7 @@ async def test_stream_without_bearer_is_401(settings, pool):
 
 
 async def test_ask_and_withdraw_refuse_user_actor(delegate_client, web_client, service_client):
-    key = (await service_client.post(TASKS, json={"title": "t"}, headers=agent())).json()["key"]
+    key = (await post_task(service_client, json={"title": "t"}, headers=agent())).json()["key"]
     did = (await ask(service_client, key)).json()["id"]
     for client in (delegate_client, web_client):
         r = await ask(client, key, headers={})

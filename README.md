@@ -70,7 +70,7 @@ List tasks. Query: `status` (`active` default, `done`, `dropped`, `all`), `proje
 
 ### `POST /taskboard/api/v1/tasks`
 
-Create an idea or task: `title`, `body`, `kind`, `status`, `labels`, `assignee_session` or `assignee_self` (agents), `client_key`, `project` (default: the agent's one project; `default` for a `*` agent and users), `spec` (a key `S-n`: the task takes the spec's project; an explicit other `project` is `422 project_mismatch`; a spec outside the scope or deleted is `404 not_found`). `201` with the task; a repeated `client_key` of the same creator answers `200` with the existing task.
+Create an idea or task: `title`, `body`, `kind`, `status`, `labels`, `assignee_session` or `assignee_self` (agents), `client_key`, `project` (default: the agent's one project; `default` for a `*` agent and users), `spec` (a key `S-n`: the task takes the spec's project; an explicit other `project` is `422 project_mismatch`; a spec outside the scope or deleted is `404 not_found`). A `kind: task` needs a `spec` (`422 spec_required` otherwise, on every listener); `kind: idea` does not. `201` with the task; a repeated `client_key` of the same creator answers `200` with the existing task.
 
 ### `GET /taskboard/api/v1/tasks/{key}`
 
@@ -132,7 +132,7 @@ List live specs of the caller's scope, newest first, without documents. Query: `
 
 ### `POST /taskboard/api/v1/specs`
 
-Create a spec: `name` (`^[a-z0-9][a-z0-9-]{0,79}$`), `title` (1..200), `labels`, `project` (default as for tasks), `client_key`, `docs` (`[{path, body, note?, sources?}]`, each at version 1). `201` with the spec; a repeated `client_key` of the same creator answers `200` with the stored spec. `409 name_taken`, `403 project_forbidden`, `422 unknown_project` / `project_archived`.
+Create a spec: `name` (`^[a-z0-9][a-z0-9-]{0,79}$`), `title` (1..200), `labels`, `project` (default as for tasks), `client_key`, `docs` (`[{path, body, note?, sources?}]`, each at version 1). `201` with the spec; a repeated `client_key` of the same creator answers `200` with the stored spec. `409 name_taken`, `403 project_forbidden`, `422 unknown_project` / `project_archived`. A new spec's `docs` must hold `research.md` (or any `research/<topic>.md`), `plan.md` and a fenced mermaid block in `plan.md`: otherwise `422 spec_documents_missing` with `error.missing` listing `research.md`, `plan.md` and/or `plan.md#mermaid`. Checked at create only.
 
 ### `GET /taskboard/api/v1/specs/{key}`
 

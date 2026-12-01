@@ -3,6 +3,7 @@ import asyncio
 import httpx
 import psycopg
 import pytest
+from helpers import post_task
 from test_api_tasks import S1, TASKS, agent, create
 
 
@@ -50,7 +51,7 @@ async def test_put_replaces_and_orders(service_client: httpx.AsyncClient, conn):
 
 
 async def test_put_on_web_app(web_client: httpx.AsyncClient):
-    r = await web_client.post(TASKS, json={"title": "t"})
+    r = await post_task(web_client, json={"title": "t"})
     key = r.json()["key"]
     r = await web_client.put(todo_url(key), json={"items": [{"text": "x"}]})
     assert r.status_code == 200
