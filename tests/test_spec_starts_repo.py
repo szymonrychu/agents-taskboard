@@ -337,10 +337,10 @@ async def test_leaving_the_queue_from_the_middle_keeps_positions_dense(pool):
     assert await order(pool) == [(four, 1)]
 
 
-async def test_drop_unapproved_from_queued_keeps_positions_dense(pool):
+async def test_drop_invalid_from_queued_keeps_positions_dense(pool):
     one, two, three = await queued(pool, "p", 3)
     async with pool.connection() as conn:
-        assert await repo.drop_unapproved(conn, one, "queued") is True
+        assert await repo.drop_invalid(conn, one, "queued", "spec_not_approved") is True
     assert await order(pool) == [(two, 1), (three, 2)]
 
 
