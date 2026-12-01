@@ -5,6 +5,7 @@ import httpx
 import pytest
 from agents_common.fake_orchestrator import FakeOrchestrator
 from agents_common.orchestrator import OrchestratorClient
+from helpers import post_spec
 from test_api_tasks import TASKS, agent, create
 
 from agents_taskboard.db.decisions import expire_approvals
@@ -240,9 +241,9 @@ def spec_notices(conn) -> list[tuple]:
 
 
 async def agent_spec(service_client, session: str) -> tuple[str, int]:
-    r = await service_client.post(
-        SPECS,
-        json={"name": "s", "title": "t", "docs": [{"path": "plan.md", "body": "b"}]},
+    r = await post_spec(
+        service_client,
+        json={"name": "s", "title": "t"},
         headers=agent(session),
     )
     assert r.status_code == 201, r.text
@@ -314,7 +315,7 @@ async def test_agent_writes_enqueue_nothing(service_client, conn):
 
 
 async def test_user_spec_without_session_has_no_notice(web_client, conn):
-    r = await web_client.post(SPECS, json={"name": "u", "title": "t"})
+    r = await post_spec(web_client, json={"name": "u", "title": "t"})
     key = r.json()["key"]
     await web_client.post(f"{SPECS}/{key}/comments", json={"body": "x"})
     assert spec_notices(conn) == []

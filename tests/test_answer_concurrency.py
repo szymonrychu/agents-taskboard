@@ -2,6 +2,7 @@ import asyncio
 
 import psycopg
 import pytest
+from helpers import post_task
 from psycopg_pool import AsyncConnectionPool
 from test_api_tasks import TASKS, create
 from test_approvals import ask_approval
@@ -209,7 +210,7 @@ async def test_two_last_answers_concurrently_approve_once(service_client, web_cl
     from test_api_tasks import agent
 
     spec = await make_spec(service_client)
-    r = await service_client.post(TASKS, json={"title": "own", "spec": spec}, headers=agent())
+    r = await post_task(service_client, json={"title": "own", "spec": spec}, headers=agent())
     task = r.json()["key"]
     d1, d2 = await ask(service_client, task, "Q1?"), await ask(service_client, task, "Q2?")
     rs = await asyncio.gather(

@@ -3,6 +3,7 @@ dependency differs; `user_routes=True` (web and delegate listeners) adds the use
 route, so the relay answers 404 for it like for any unknown route. Delete and dismiss are on every
 listener for the user and a superleader (scope `*`)."""
 
+import re
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Annotated, Any
@@ -14,6 +15,7 @@ from agents_taskboard.api.errors import ApiError
 from agents_taskboard.api.schemas import (
     CommentList,
     DocumentBody,
+    DocumentIn,
     DocumentList,
     DocumentPut,
     DocumentVersion,
@@ -36,6 +38,24 @@ from agents_taskboard.sections import find_section
 
 MARKDOWN = "text/markdown"
 VERSION_HEADER = "X-Spec-Version"
+_MERMAID_FENCE = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})[ \t]*mermaid\b", re.MULTILINE)
+
+
+def missing_documents(docs: list[DocumentIn]) -> list[str]:
+    """What a new spec lacks: `research.md` (or any `research/<topic>.md`), `plan.md`, and a
+    fenced mermaid block in `plan.md` (reported as `plan.md#mermaid`)."""
+    paths = {d.path: d.body for d in docs}
+    missing = []
+    if "research.md" not in paths and not any(
+        p.startswith("research/") and p.endswith(".md") and len(p) > len("research/.md")
+        for p in paths
+    ):
+        missing.append("research.md")
+    if "plan.md" not in paths:
+        missing.append("plan.md")
+    elif not _MERMAID_FENCE.search(paths["plan.md"]):
+        missing.append("plan.md#mermaid")
+    return missing
 
 
 def spec_id_of(key: str) -> int:
@@ -150,6 +170,14 @@ def build_spec_router(actor_dep: Callable[..., Actor], *, user_routes: bool) -> 
                     conn, actor, body.client_key
                 )
             if not replay:
+                if missing := missing_documents(body.docs):
+                    raise ApiError(
+                        422,
+                        "spec_documents_missing",
+                        "a new spec needs research.md (or research/<topic>.md), plan.md and a"
+                        " mermaid block in plan.md",
+                        {"missing": missing},
+                    )
                 preset_id = await request.app.state.presets.for_new_spec(actor.session_id, project)
             async with pool_of(request).connection() as conn:
                 spec, created = await repo.create_spec(

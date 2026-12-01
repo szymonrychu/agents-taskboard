@@ -6,6 +6,7 @@ import asyncio
 import httpx
 import pytest
 from fastapi import FastAPI
+from helpers import valid_docs
 from test_api_specs import SPECS, doc_url, make_spec
 from test_api_tasks import S1, S2, agent
 from test_scope import ORCH, orchestrator
@@ -113,7 +114,7 @@ async def test_replay_by_client_key(service_client, web_client, conn):
 
 
 async def test_list_filters(service_client, web_client):
-    spec = await make_spec(service_client, docs=[{"path": "a.md", "body": "a"}])
+    spec = await make_spec(service_client, docs=valid_docs(extra=[{"path": "a.md", "body": "a"}]))
     one = await comment(service_client, spec["key"], agent(), path="a.md")
     two = await comment(service_client, spec["key"], agent())
     await service_client.post(f"{comments_url(spec['key'])}/{two['id']}/resolve", headers=agent())
@@ -220,7 +221,7 @@ async def test_concurrent_accept_and_push_one_wins(service_client, web_client, c
     )
     assert sorted((accept.status_code, push.status_code)) == [201, 412]
     count = conn.execute("SELECT count(*) FROM spec_versions").fetchone()[0]
-    assert count == 2
+    assert count == 3  # research.md v1, plan.md v1, and the winner's plan.md v2
 
 
 async def test_second_decision_409_and_dismiss(service_client, web_client, conn):

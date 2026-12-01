@@ -6,6 +6,7 @@ import json
 
 import httpx
 import pytest
+from helpers import post_spec, post_task, valid_docs
 from test_api_tasks import S1, TASKS, agent
 
 from agents_taskboard.projects import ProjectLookup
@@ -53,7 +54,7 @@ def scope(projects: str) -> dict[str, str]:
 
 
 async def make_task(client, project: str, **body) -> dict:
-    r = await client.post(TASKS, json={"title": f"in {project}", **body}, headers=scope(project))
+    r = await post_task(client, json={"title": f"in {project}", **body}, headers=scope(project))
     assert r.status_code == 201, r.text
     return r.json()
 
@@ -176,7 +177,7 @@ async def test_decision_of_another_projects_task_is_404_like_unknown(service_cli
 
 
 async def test_create_into_another_project_403(service_client, conn):
-    r = await service_client.post(TASKS, json={"title": "t", "project": "a"}, headers=scope("b"))
+    r = await post_task(service_client, json={"title": "t", "project": "a"}, headers=scope("b"))
     assert r.status_code == 403
     assert r.json()["error"]["code"] == "project_forbidden"
     assert conn.execute("SELECT count(*) FROM tasks").fetchone()[0] == 0
@@ -206,11 +207,11 @@ async def test_star_agent_moves_task_and_logs_event(service_client, conn):
 
 async def test_create_defaults(service_client, web_client):
     assert (await make_task(service_client, "a"))["project"] == "a"
-    star = await service_client.post(TASKS, json={"title": "t"}, headers=scope("*"))
+    star = await post_task(service_client, json={"title": "t"}, headers=scope("*"))
     assert star.json()["project"] == "default"
-    user = await web_client.post(TASKS, json={"title": "t"})
+    user = await post_task(web_client, json={"title": "t"})
     assert user.json()["project"] == "default"
-    named = await web_client.post(TASKS, json={"title": "t", "project": "b"})
+    named = await post_task(web_client, json={"title": "t", "project": "b"})
     assert (named.status_code, named.json()["project"]) == (201, "b")
 
 
@@ -262,9 +263,9 @@ async def test_web_actor_sees_all(service_client, web_client):
 
 async def test_unknown_project_422_and_archived_422(service_client, web_client, conn):
     for client, headers in ((service_client, scope("*")), (web_client, {})):
-        r = await client.post(TASKS, json={"title": "t", "project": "nope"}, headers=headers)
+        r = await post_task(client, json={"title": "t", "project": "nope"}, headers=headers)
         assert (r.status_code, r.json()["error"]["code"]) == (422, "unknown_project")
-        r = await client.post(TASKS, json={"title": "t", "project": "old"}, headers=headers)
+        r = await post_task(client, json={"title": "t", "project": "old"}, headers=headers)
         assert (r.status_code, r.json()["error"]["code"]) == (422, "project_archived")
     assert conn.execute("SELECT count(*) FROM tasks").fetchone()[0] == 0
     task = await make_task(service_client, "a")
@@ -273,7 +274,7 @@ async def test_unknown_project_422_and_archived_422(service_client, web_client, 
 
 
 async def test_invalid_project_slug_422(web_client):
-    r = await web_client.post(TASKS, json={"title": "t", "project": "Not A Slug"})
+    r = await post_task(web_client, json={"title": "t", "project": "Not A Slug"})
     assert (r.status_code, r.json()["error"]["code"]) == (422, "invalid_request")
 
 
@@ -306,12 +307,12 @@ async def test_unreachable_orchestrator_503(web_client):
         raise httpx.ConnectError("refused")
 
     web_client.app.state.projects = ProjectLookup(ORCH, "t", transport=httpx.MockTransport(down))
-    r = await web_client.post(TASKS, json={"title": "t", "project": "a"})
+    r = await post_task(web_client, json={"title": "t", "project": "a"})
     assert (r.status_code, r.json()["error"]["code"]) == (503, "upstream_unavailable")
 
 
 async def test_patch_unchanged_archived_project_ok_move_into_archived_422(service_client, conn):
-    task = await make_task(service_client, "a")
+    task = await make_task(service_client, "a", kind="idea")
     conn.execute("UPDATE tasks SET project = 'old' WHERE id = %s", (int(task["key"][2:]),))
     url = f"{TASKS}/{task['key']}"
     r = await service_client.patch(
@@ -327,9 +328,9 @@ async def test_patch_unchanged_archived_project_ok_move_into_archived_422(servic
 
 
 async def test_agent_create_without_project_checks_its_own_project(service_client):
-    r = await service_client.post(TASKS, json={"title": "t"}, headers=scope("a"))
+    r = await post_task(service_client, json={"title": "t"}, headers=scope("a"))
     assert (r.status_code, r.json()["project"]) == (201, "a")
-    r = await service_client.post(TASKS, json={"title": "t"}, headers=scope("old"))
+    r = await post_task(service_client, json={"title": "t"}, headers=scope("old"))
     assert (r.status_code, r.json()["error"]["code"]) == (422, "project_archived")
 
 
@@ -354,9 +355,9 @@ SPEC_ROUTES = {
 
 
 async def make_spec(client, project: str) -> dict:
-    r = await client.post(
-        SPECS,
-        json={"name": "s", "title": "t", "docs": [{"path": "plan.md", "body": "b"}]},
+    r = await post_spec(
+        client,
+        json={"name": "s", "title": "t"},
         headers=scope(project),
     )
     assert r.status_code == 201, r.text
@@ -390,8 +391,8 @@ async def test_scope_matrix_specs(service_client, conn, route, caller):
 
 
 async def test_spec_create_into_another_project_403(service_client, conn):
-    r = await service_client.post(
-        SPECS, json={"name": "s", "title": "t", "project": "a"}, headers=scope("b")
+    r = await post_spec(
+        service_client, json={"name": "s", "title": "t", "project": "a"}, headers=scope("b")
     )
     assert (r.status_code, r.json()["error"]["code"]) == (403, "project_forbidden")
     assert conn.execute("SELECT count(*) FROM specs").fetchone()[0] == 0
@@ -407,7 +408,7 @@ async def test_spec_lists_never_cross_projects(service_client):
 
 async def test_task_list_by_spec_never_crosses_projects(service_client):
     key = (await make_spec(service_client, "a"))["key"]
-    r = await service_client.post(TASKS, json={"title": "t", "spec": key}, headers=scope("a"))
+    r = await post_task(service_client, json={"title": "t", "spec": key}, headers=scope("a"))
     assert r.status_code == 201, r.text
     for caller, expected in (("a", 1), ("b", 0), ("*", 1)):
         r = await service_client.get(TASKS, params={"spec": key}, headers=scope(caller))
@@ -442,16 +443,18 @@ async def test_multi_project_scope_reads_and_writes_listed_projects_only(service
     assert (await service_client.get(f"{SPECS}/{sa['key']}", headers=caller)).status_code == 200
     assert (await service_client.get(f"{SPECS}/{sc['key']}", headers=caller)).status_code == 404
     r = await service_client.get(SPECS, headers=caller)
-    assert [s["project"] for s in r.json()["items"]] == ["a"]
+    items = r.json()["items"]
+    assert sa["key"] in [s["key"] for s in items]
+    assert {s["project"] for s in items} == {"a", "b"}
 
 
 async def test_multi_project_create_defaults_home_and_moves_within_list(service_client):
     caller = scope("a,b")
-    r = await service_client.post(TASKS, json={"title": "t"}, headers=caller)
+    r = await post_task(service_client, json={"title": "t"}, headers=caller)
     assert (r.status_code, r.json()["project"]) == (201, "a")
-    r = await service_client.post(TASKS, json={"title": "t", "project": "b"}, headers=caller)
+    r = await post_task(service_client, json={"title": "t", "project": "b"}, headers=caller)
     assert (r.status_code, r.json()["project"]) == (201, "b")
-    r = await service_client.post(TASKS, json={"title": "t", "project": "c"}, headers=caller)
+    r = await post_task(service_client, json={"title": "t", "project": "c"}, headers=caller)
     assert (r.status_code, r.json()["error"]["code"]) == (403, "project_forbidden")
     task = await make_task(service_client, "a")
     r = await service_client.patch(
@@ -462,10 +465,10 @@ async def test_multi_project_create_defaults_home_and_moves_within_list(service_
         f"{TASKS}/{task['key']}", json={"version": 2, "project": "c"}, headers=caller
     )
     assert (r.status_code, r.json()["error"]["code"]) == (403, "project_forbidden")
-    r = await service_client.post(SPECS, json={"name": "s", "title": "t"}, headers=caller)
+    r = await post_spec(service_client, json={"name": "s", "title": "t"}, headers=caller)
     assert (r.status_code, r.json()["project"]) == (201, "a")
-    r = await service_client.post(
-        SPECS, json={"name": "s2", "title": "t", "project": "c"}, headers=caller
+    r = await post_spec(
+        service_client, json={"name": "s2", "title": "t", "project": "c"}, headers=caller
     )
     assert (r.status_code, r.json()["error"]["code"]) == (403, "project_forbidden")
 
@@ -513,9 +516,9 @@ PLAN_ROUTES = {
 @pytest.mark.parametrize("route", sorted(PLAN_ROUTES))
 @pytest.mark.parametrize("caller", ["a", "b", "*"])
 async def test_scope_matrix_plan_routes(service_client, conn, route, caller):
-    r = await service_client.post(
-        SPECS,
-        json={"name": "s", "title": "t", "docs": [{"path": "plan.md", "body": "# Plan\nx\n"}]},
+    r = await post_spec(
+        service_client,
+        json={"name": "s", "title": "t", "docs": valid_docs("# Plan\nx\n")},
         headers=scope("a"),
     )
     key = r.json()["key"]

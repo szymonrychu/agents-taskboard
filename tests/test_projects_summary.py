@@ -1,6 +1,7 @@
 """GET /projects/summary: counts per project within the caller's scope (projects plan 3.6)."""
 
 import pytest
+from helpers import post_spec
 from test_api_tasks import S1, S2, TASKS, add_decision, agent, create
 from test_scope import ORCH, orchestrator
 
@@ -37,11 +38,20 @@ async def test_summary_counts_per_project(web_client, service_client, conn):
     r = await web_client.get(SUMMARY)
     assert r.status_code == 200, r.text
     rows = by_project(r.json())
-    zero = {"draft": 0, "review": 0, "approved": 0}
+
+    # every task create made its own draft spec: two in a, one each in b and default
+    def drafts(n: int) -> dict[str, int]:
+        return {"draft": n, "review": 0, "approved": 0}
+
     assert rows == {
-        "a": {"project": "a", "open_tasks": 1, "waiting_decisions": 0, "specs": zero},
-        "b": {"project": "b", "open_tasks": 1, "waiting_decisions": 1, "specs": zero},
-        "default": {"project": "default", "open_tasks": 1, "waiting_decisions": 0, "specs": zero},
+        "a": {"project": "a", "open_tasks": 1, "waiting_decisions": 0, "specs": drafts(2)},
+        "b": {"project": "b", "open_tasks": 1, "waiting_decisions": 1, "specs": drafts(1)},
+        "default": {
+            "project": "default",
+            "open_tasks": 1,
+            "waiting_decisions": 0,
+            "specs": drafts(1),
+        },
     }
     r = await web_client.get(SUMMARY, params={"project": "b"})
     assert list(by_project(r.json())) == ["b"]
@@ -67,16 +77,20 @@ SPECS = f"{PREFIX}/specs"
 async def test_summary_spec_counts(web_client, service_client):
     keys = []
     for name in ("draft", "review", "approved", "archived", "deleted"):
-        r = await service_client.post(
-            SPECS, json={"name": name, "title": "t", "project": "a"}, headers=agent(projects="a")
+        r = await post_spec(
+            service_client,
+            json={"name": name, "title": "t", "project": "a"},
+            headers=agent(projects="a"),
         )
         keys.append(r.json()["key"])
     for key, status in zip(keys[1:4], ("review", "approved", "archived"), strict=True):
         r = await web_client.patch(f"{SPECS}/{key}", json={"version": 1, "status": status})
         assert r.status_code == 200, r.text
     assert (await web_client.delete(f"{SPECS}/{keys[4]}")).status_code == 204
-    await service_client.post(
-        SPECS, json={"name": "x", "title": "t", "project": "b"}, headers=agent(projects="b")
+    await post_spec(
+        service_client,
+        json={"name": "x", "title": "t", "project": "b"},
+        headers=agent(projects="b"),
     )
     rows = by_project((await web_client.get(SUMMARY)).json())
     assert rows["a"] == {

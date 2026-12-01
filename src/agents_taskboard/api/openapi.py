@@ -51,6 +51,16 @@ PROJECT_422 = (
     "invalid request (invalid_request, unknown_project, project_archived, project_mismatch)"
 )
 
+TASK_CREATE_422 = (
+    "invalid request (invalid_request, unknown_project, project_archived, project_mismatch,"
+    " spec_required: a kind=task create without a spec)"
+)
+SPEC_CREATE_422 = (
+    "invalid request (invalid_request, unknown_project, project_archived, spec_documents_missing:"
+    " a new spec lacks research.md or research/<topic>.md, plan.md or a mermaid block in plan.md;"
+    " the error carries missing, a list of research.md, plan.md, plan.md#mermaid)"
+)
+
 SPEC_ERRORS = {
     403: "forbidden (forbidden, user_only, superleader_only, project_forbidden)",
     404: "no such spec, document or comment (not_found)",
@@ -123,6 +133,23 @@ PROJECT_ROUTES = {
 }
 
 
+ROUTE_422 = {
+    ("post", "/tasks"): TASK_CREATE_422,
+    ("post", "/specs"): SPEC_CREATE_422,
+    ("put", "/tasks/{key}/deps"): DEPS_422,
+}
+
+
+def _describe(route: tuple[str, str], status: int) -> str:
+    if status == 422 and route in ROUTE_422:
+        return ROUTE_422[route]
+    if status == 422 and route in PROJECT_ROUTES:
+        return PROJECT_422
+    if route[1].startswith("/specs") and status in SPEC_ERRORS:
+        return SPEC_ERRORS[status]
+    return ERRORS[status]
+
+
 def _document() -> dict[str, Any]:
     settings = Settings(
         database_url="postgresql://openapi/export",
@@ -142,14 +169,7 @@ def _document() -> dict[str, Any]:
                 del responses[status]
             route = (method, path.removeprefix(PREFIX))
             for status in ROUTE_ERRORS[route]:
-                if status == 422 and route in PROJECT_ROUTES:
-                    description = PROJECT_422
-                elif status == 422 and route == ("put", "/tasks/{key}/deps"):
-                    description = DEPS_422
-                elif route[1].startswith("/specs") and status in SPEC_ERRORS:
-                    description = SPEC_ERRORS[status]
-                else:
-                    description = ERRORS[status]
+                description = _describe(route, status)
                 responses[str(status)] = {
                     "description": description,
                     "content": {"application/json": {"schema": ERROR_REF}},

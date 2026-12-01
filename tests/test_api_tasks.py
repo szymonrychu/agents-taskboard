@@ -1,5 +1,6 @@
 import httpx
 import pytest
+from helpers import post_spec, post_task
 
 from agents_taskboard.api.app import PREFIX
 
@@ -21,7 +22,7 @@ def agent(session: str = S1, slug: str | None = "mx-1", projects: str = "*") -> 
 
 async def create(client: httpx.AsyncClient, headers=None, **body) -> dict:
     body.setdefault("title", "a task")
-    r = await client.post(TASKS, json=body, headers=headers if headers is not None else agent())
+    r = await post_task(client, json=body, headers=headers if headers is not None else agent())
     assert r.status_code in (200, 201), r.text
     return r.json()
 
@@ -35,18 +36,18 @@ def add_decision(conn, key: str, asking: str, status: str = "open", slug: str = 
 
 
 async def test_create_replays_same_key_returns_same_task(service_client, conn):
-    first = await service_client.post(
-        TASKS, json={"title": "t", "client_key": "k1"}, headers=agent()
+    first = await post_task(
+        service_client, json={"title": "t", "client_key": "k1"}, headers=agent()
     )
     assert first.status_code == 201
-    again = await service_client.post(
-        TASKS, json={"title": "other", "client_key": "k1"}, headers=agent()
+    again = await post_task(
+        service_client, json={"title": "other", "client_key": "k1"}, headers=agent()
     )
     assert again.status_code == 200
     assert again.json()["key"] == first.json()["key"]
     assert again.json()["title"] == "t"
-    other = await service_client.post(
-        TASKS, json={"title": "t", "client_key": "k1"}, headers=agent(S2)
+    other = await post_task(
+        service_client, json={"title": "t", "client_key": "k1"}, headers=agent(S2)
     )
     assert other.status_code == 201
     assert other.json()["key"] != first.json()["key"]
@@ -54,8 +55,8 @@ async def test_create_replays_same_key_returns_same_task(service_client, conn):
 
 
 async def test_create_replays_same_key_for_web_user(web_client):
-    first = await web_client.post(TASKS, json={"title": "t", "client_key": "k1"})
-    again = await web_client.post(TASKS, json={"title": "t", "client_key": "k1"})
+    first = await post_task(web_client, json={"title": "t", "client_key": "k1"})
+    again = await post_task(web_client, json={"title": "t", "client_key": "k1"})
     assert (first.status_code, again.status_code) == (201, 200)
     assert first.json()["key"] == again.json()["key"]
 
@@ -111,7 +112,7 @@ async def test_create_returns_full_task_shape(service_client):
     ],
 )
 async def test_create_validates_kind_status(service_client, body):
-    r = await service_client.post(TASKS, json=body, headers=agent())
+    r = await post_task(service_client, json=body, headers=agent())
     assert r.status_code == 422
     assert r.json()["error"]["code"] == "invalid_request"
 
@@ -419,7 +420,7 @@ async def test_labels_normalised_on_create_and_patch(service_client):
     [["has space"], ["a/b"], [""], ["a" * 41], [f"l{i}" for i in range(21)], ["unié"]],
 )
 async def test_label_invalid_chars_or_length_422(service_client, labels):
-    r = await service_client.post(TASKS, json={"title": "t", "labels": labels}, headers=agent())
+    r = await post_task(service_client, json={"title": "t", "labels": labels}, headers=agent())
     assert r.status_code == 422
     task = await create(service_client)
     r = await service_client.patch(
@@ -514,8 +515,10 @@ async def test_assignee_self_resolves_to_actor_session(service_client):
 
 
 async def test_assignee_self_and_assignee_session_together_422(service_client):
-    r = await service_client.post(
-        TASKS, json={"title": "t", "assignee_self": True, "assignee_session": S1}, headers=agent()
+    r = await post_task(
+        service_client,
+        json={"title": "t", "assignee_self": True, "assignee_session": S1},
+        headers=agent(),
     )
     assert r.status_code == 422
     task = await create(service_client)
@@ -528,9 +531,9 @@ async def test_assignee_self_and_assignee_session_together_422(service_client):
 
 
 async def test_assignee_self_on_web_app_422(web_client):
-    r = await web_client.post(TASKS, json={"title": "t", "assignee_self": True})
+    r = await post_task(web_client, json={"title": "t", "assignee_self": True})
     assert r.status_code == 422
-    task = (await web_client.post(TASKS, json={"title": "t"})).json()
+    task = (await post_task(web_client, json={"title": "t"})).json()
     r = await web_client.patch(f"{TASKS}/{task['key']}", json={"version": 1, "assignee_self": True})
     assert r.status_code == 422
     r = await web_client.patch(
@@ -540,7 +543,7 @@ async def test_assignee_self_on_web_app_422(web_client):
 
 
 async def test_web_created_task_has_user_creator(web_client, conn):
-    await web_client.post(TASKS, json={"title": "t"})
+    await post_task(web_client, json={"title": "t"})
     row = conn.execute("SELECT created_by_kind, created_by_session FROM tasks").fetchone()
     assert row == ("user", None)
 
@@ -568,8 +571,8 @@ def any_project(service_client, web_client):
 
 
 async def make_spec(client, project: str, name: str = "s") -> str:
-    r = await client.post(
-        SPECS, json={"name": name, "title": "t", "project": project}, headers=agent()
+    r = await post_spec(
+        client, json={"name": name, "title": "t", "project": project}, headers=agent()
     )
     assert r.status_code == 201, r.text
     return r.json()["key"]
@@ -577,11 +580,13 @@ async def make_spec(client, project: str, name: str = "s") -> str:
 
 async def test_task_with_spec_takes_spec_project(service_client, web_client, any_project):
     spec = await make_spec(service_client, "a")
-    r = await web_client.post(TASKS, json={"title": "t", "spec": spec})
+    r = await post_task(web_client, json={"title": "t", "spec": spec})
     assert r.status_code == 201, r.text
     assert (r.json()["project"], r.json()["spec"]) == ("a", spec)
-    r = await service_client.post(
-        TASKS, json={"title": "t", "spec": spec, "project": "a"}, headers=agent(projects="a")
+    r = await post_task(
+        service_client,
+        json={"title": "t", "spec": spec, "project": "a"},
+        headers=agent(projects="a"),
     )
     assert (r.status_code, r.json()["spec"]) == (201, spec)
     r = await web_client.get(f"{SPECS}/{spec}")
@@ -590,7 +595,7 @@ async def test_task_with_spec_takes_spec_project(service_client, web_client, any
 
 async def test_explicit_other_project_422_project_mismatch(service_client, web_client, any_project):
     spec = await make_spec(service_client, "a")
-    r = await web_client.post(TASKS, json={"title": "t", "spec": spec, "project": "b"})
+    r = await post_task(web_client, json={"title": "t", "spec": spec, "project": "b"})
     assert (r.status_code, r.json()["error"]["code"]) == (422, "project_mismatch")
     task = await create(web_client, {}, project="b")
     r = await web_client.patch(
@@ -601,7 +606,7 @@ async def test_explicit_other_project_422_project_mismatch(service_client, web_c
 
 async def test_patch_links_task_to_spec_and_unlinks(service_client, web_client, any_project):
     spec = await make_spec(service_client, "a")
-    task = await create(web_client, {})
+    task = await create(web_client, {}, kind="idea")
     r = await web_client.patch(f"{TASKS}/{task['key']}", json={"version": 1, "spec": spec})
     assert r.status_code == 200, r.text
     assert (r.json()["project"], r.json()["spec"], r.json()["version"]) == ("a", spec, 2)
@@ -613,7 +618,7 @@ async def test_patch_links_task_to_spec_and_unlinks(service_client, web_client, 
 
 async def test_task_move_detaches_spec(service_client, web_client, any_project):
     spec = await make_spec(service_client, "a")
-    task = (await web_client.post(TASKS, json={"title": "t", "spec": spec})).json()
+    task = (await post_task(web_client, json={"title": "t", "spec": spec})).json()
     r = await web_client.patch(f"{TASKS}/{task['key']}", json={"version": 1, "project": "b"})
     assert r.status_code == 200, r.text
     assert (r.json()["project"], r.json()["spec"]) == ("b", None)
@@ -621,7 +626,7 @@ async def test_task_move_detaches_spec(service_client, web_client, any_project):
 
 async def test_spec_move_keeps_tasks_attached(service_client, web_client, any_project):
     spec = await make_spec(service_client, "a")
-    task = (await web_client.post(TASKS, json={"title": "t", "spec": spec})).json()
+    task = (await post_task(web_client, json={"title": "t", "spec": spec})).json()
     r = await web_client.patch(f"{SPECS}/{spec}", json={"version": 1, "project": "b"})
     assert r.status_code == 200
     r = await web_client.get(f"{TASKS}/{task['key']}")
@@ -630,11 +635,11 @@ async def test_spec_move_keeps_tasks_attached(service_client, web_client, any_pr
 
 async def test_spec_out_of_scope_404(service_client, web_client, any_project):
     spec = await make_spec(service_client, "a")
-    r = await service_client.post(
-        TASKS, json={"title": "t", "spec": spec}, headers=agent(projects="b")
+    r = await post_task(
+        service_client, json={"title": "t", "spec": spec}, headers=agent(projects="b")
     )
-    unknown = await service_client.post(
-        TASKS, json={"title": "t", "spec": "S-999999"}, headers=agent(projects="b")
+    unknown = await post_task(
+        service_client, json={"title": "t", "spec": "S-999999"}, headers=agent(projects="b")
     )
     assert (r.status_code, unknown.status_code) == (404, 404)
     assert r.json()["error"]["code"] == "not_found"
@@ -647,17 +652,46 @@ async def test_spec_out_of_scope_404(service_client, web_client, any_project):
     )
     assert r.status_code == 404
     await web_client.delete(f"{SPECS}/{spec}")
-    r = await web_client.post(TASKS, json={"title": "t", "spec": spec})
+    r = await post_task(web_client, json={"title": "t", "spec": spec})
     assert r.status_code == 404
 
 
 async def test_list_tasks_by_spec(service_client, web_client, any_project):
     spec = await make_spec(service_client, "a")
     other = await make_spec(service_client, "a", name="other")
-    linked = (await web_client.post(TASKS, json={"title": "t", "spec": spec})).json()
-    await web_client.post(TASKS, json={"title": "t", "spec": other})
+    linked = (await post_task(web_client, json={"title": "t", "spec": spec})).json()
+    await post_task(web_client, json={"title": "t", "spec": other})
     await create(web_client, {})
     r = await web_client.get(TASKS, params={"spec": spec})
     assert [t["key"] for t in r.json()["items"]] == [linked["key"]]
     r = await web_client.get(TASKS, params={"spec": "bogus"})
     assert r.status_code == 422
+
+
+async def test_task_without_spec_is_422_spec_required_for_every_listener(
+    service_client, web_client, delegate_client
+):
+    for client, headers in (
+        (service_client, agent()),
+        (web_client, None),
+        (delegate_client, None),
+    ):
+        r = await client.post(TASKS, json={"title": "t"}, headers=headers)
+        assert r.status_code == 422, r.text
+        assert r.json()["error"]["code"] == "spec_required"
+    r = await service_client.post(TASKS, json={"title": "t", "kind": "task"}, headers=agent())
+    assert r.status_code == 422 and r.json()["error"]["code"] == "spec_required"
+
+
+async def test_idea_without_spec_is_created(service_client):
+    r = await service_client.post(TASKS, json={"title": "i", "kind": "idea"}, headers=agent())
+    assert r.status_code == 201, r.text
+    assert r.json()["kind"] == "idea"
+
+
+async def test_task_with_a_spec_is_created(service_client):
+    spec = await post_spec(service_client, {}, agent())
+    r = await service_client.post(
+        TASKS, json={"title": "t", "spec": spec.json()["key"]}, headers=agent()
+    )
+    assert r.status_code == 201, r.text

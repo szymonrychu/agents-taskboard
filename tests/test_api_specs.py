@@ -6,6 +6,7 @@ import httpx
 import pytest
 from agents_common.fake_orchestrator import FakeOrchestrator
 from agents_common.orchestrator import OrchestratorClient
+from helpers import PLAN_BODY, post_spec, valid_docs
 from test_api_tasks import S1, S2, agent
 from test_scope import ORCH, orchestrator
 
@@ -39,7 +40,7 @@ async def fake_orch(service_client, web_client, delegate_client):
 async def make_spec(client, headers=None, **body) -> dict:
     body.setdefault("name", "plan-a")
     body.setdefault("title", "A plan")
-    body.setdefault("docs", [{"path": "plan.md", "body": "# Plan\n"}])
+    body.setdefault("docs", valid_docs())
     r = await client.post(SPECS, json=body, headers=headers if headers is not None else agent())
     assert r.status_code == 201, r.text
     return r.json()
@@ -56,9 +57,9 @@ async def test_create_get_and_replay(service_client):
     assert spec["labels"] == ["plan"]
     assert spec["url"] == f"https://tasks.example.test/specs/{spec['key']}"
     assert spec["created_by"] == {"kind": "agent", "session": S1, "slug": "mx-1"}
-    (doc,) = spec["documents"]
+    doc = next(d for d in spec["documents"] if d["path"] == "plan.md")
     assert doc["path"] == "plan.md" and doc["version"] == 1
-    assert doc["sha256"] == hashlib.sha256(b"# Plan\n").hexdigest()
+    assert doc["sha256"] == hashlib.sha256(PLAN_BODY.encode()).hexdigest()
     assert spec["tasks"] == [] and spec["open_comments"] == 0
     r = await service_client.post(
         SPECS, json={"name": "plan-a", "title": "x", "client_key": "k1"}, headers=agent()
@@ -70,14 +71,18 @@ async def test_create_get_and_replay(service_client):
 
 async def test_create_errors(service_client, web_client):
     await make_spec(service_client)
-    r = await service_client.post(SPECS, json={"name": "plan-a", "title": "x"}, headers=agent())
+    r = await post_spec(service_client, {"name": "plan-a", "title": "x"}, headers=agent())
     assert r.status_code == 409 and r.json()["error"]["code"] == "name_taken"
     for bad in ({"name": "Bad", "title": "x"}, {"name": "ok", "title": ""}, {"title": "x"}):
         r = await service_client.post(SPECS, json=bad, headers=agent())
         assert r.status_code == 422, bad
     r = await service_client.post(
         SPECS,
-        json={"name": "p", "title": "x", "docs": [{"path": "../a.md", "body": "x"}]},
+        json={
+            "name": "p",
+            "title": "x",
+            "docs": valid_docs(extra=[{"path": "../a.md", "body": "x"}]),
+        },
         headers=agent(),
     )
     assert r.status_code == 422 and r.json()["error"]["code"] == "invalid_request"
@@ -140,7 +145,7 @@ async def test_user_approve_200(service_client, web_client, conn):
     detail = conn.execute(
         "SELECT detail FROM events WHERE kind = 'spec_updated' ORDER BY id DESC LIMIT 1"
     ).fetchone()[0]
-    assert detail["versions"] == {"plan.md": 1}
+    assert detail["versions"] == {"plan.md": 1, "research.md": 1}
 
 
 async def test_agent_assignee_self_only(service_client, web_client):
@@ -193,11 +198,14 @@ async def test_put_document_and_read(service_client, web_client):
     r = await web_client.get(url)
     assert r.status_code == 200 and r.json()["body"] == "two" and r.json()["version"] == 2
     r = await web_client.get(url, params={"version": 1})
-    assert r.json()["body"] == "# Plan\n"
+    assert r.json()["body"] == PLAN_BODY
     r = await web_client.get(url, params={"version": 9})
     assert r.status_code == 404
     r = await web_client.get(f"{SPECS}/{spec['key']}/docs")
-    assert [(d["path"], d["version"]) for d in r.json()["items"]] == [("plan.md", 2)]
+    assert [(d["path"], d["version"]) for d in r.json()["items"]] == [
+        ("plan.md", 2),
+        ("research.md", 1),
+    ]
 
 
 async def test_put_new_and_remove(service_client, web_client):
@@ -258,9 +266,9 @@ async def test_raw_read_etag_304(service_client, web_client):
     spec = await make_spec(service_client)
     r = await web_client.get(doc_url(spec["key"]), headers={"Accept": "text/markdown"})
     assert r.status_code == 200
-    assert r.text == "# Plan\n"
+    assert r.text == PLAN_BODY
     assert r.headers["content-type"].startswith("text/markdown")
-    etag = f'"{hashlib.sha256(b"# Plan\n").hexdigest()}"'
+    etag = f'"{hashlib.sha256(PLAN_BODY.encode()).hexdigest()}"'
     assert r.headers["etag"] == etag and r.headers["x-spec-version"] == "1"
     r = await web_client.get(
         doc_url(spec["key"]), headers={"Accept": "text/markdown", "If-None-Match": etag}
@@ -269,7 +277,9 @@ async def test_raw_read_etag_304(service_client, web_client):
 
 
 async def test_versions_path_with_slash(service_client, web_client):
-    spec = await make_spec(service_client, docs=[{"path": "research/a.md", "body": "1"}])
+    spec = await make_spec(
+        service_client, docs=valid_docs(extra=[{"path": "research/a.md", "body": "1"}])
+    )
     url = doc_url(spec["key"], "research/a.md")
     await service_client.put(url, json={"body": "2", "base_version": 1}, headers=agent())
     await service_client.put(url, json={"body": "3", "base_version": 2}, headers=agent())
@@ -408,3 +418,48 @@ async def make_spec_replay(client) -> dict:
     )
     assert r.status_code == 200, r.text
     return r.json()
+
+
+async def _create(client, docs, headers=None):
+    return await client.post(
+        SPECS,
+        json={"name": "gate", "title": "t", "docs": docs},
+        headers=headers if headers is not None else agent(),
+    )
+
+
+async def test_create_without_research_is_422_naming_it(service_client):
+    r = await _create(service_client, [valid_docs()[1]])
+    assert r.status_code == 422
+    error = r.json()["error"]
+    assert error["code"] == "spec_documents_missing" and error["missing"] == ["research.md"]
+
+
+async def test_create_without_plan_is_422_naming_it(service_client):
+    r = await _create(service_client, [valid_docs()[0]])
+    assert r.status_code == 422
+    assert r.json()["error"]["missing"] == ["plan.md"]
+
+
+async def test_create_with_plan_lacking_mermaid_is_422_naming_it(service_client, web_client):
+    docs = [valid_docs()[0], {"path": "plan.md", "body": "# Plan\n```python\nx\n```\n"}]
+    r = await _create(service_client, docs)
+    assert r.status_code == 422
+    assert r.json()["error"]["missing"] == ["plan.md#mermaid"]
+    r = await _create(web_client, docs, headers={})
+    assert r.status_code == 422 and r.json()["error"]["code"] == "spec_documents_missing"
+
+
+async def test_create_with_no_documents_lists_everything_missing(service_client):
+    r = await _create(service_client, [])
+    assert r.status_code == 422
+    assert r.json()["error"]["missing"] == ["research.md", "plan.md"]
+
+
+async def test_create_with_research_topic_document_is_201(service_client):
+    docs = [
+        {"path": "research/topic-a.md", "body": "r"},
+        {"path": "plan.md", "body": "# Plan\n\n```mermaid\ngraph LR\n  A --> B\n```\n"},
+    ]
+    r = await _create(service_client, docs)
+    assert r.status_code == 201, r.text

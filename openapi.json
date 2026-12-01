@@ -3664,7 +3664,7 @@
                 }
               }
             },
-            "description": "invalid request (invalid_request, unknown_project, project_archived, project_mismatch)"
+            "description": "invalid request (invalid_request, unknown_project, project_archived, spec_documents_missing: a new spec lacks research.md or research/<topic>.md, plan.md or a mermaid block in plan.md; the error carries missing, a list of research.md, plan.md, plan.md#mermaid)"
           },
           "503": {
             "content": {
@@ -5780,7 +5780,7 @@
                 }
               }
             },
-            "description": "invalid request (invalid_request, unknown_project, project_archived, project_mismatch)"
+            "description": "invalid request (invalid_request, unknown_project, project_archived, project_mismatch, spec_required: a kind=task create without a spec)"
           },
           "503": {
             "content": {

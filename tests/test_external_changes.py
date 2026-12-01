@@ -7,6 +7,7 @@ import httpx
 import pytest
 from agents_common.fake_orchestrator import FakeOrchestrator
 from conftest import BASE_URL, DELEGATE_TOKEN, MINDMAP_TOKEN
+from helpers import post_task
 from test_api_tasks import S1, S2, S3, TASKS, agent, create
 from test_label_notify import live
 
@@ -74,7 +75,7 @@ async def test_mindmap_token_only(delegate_client, service_client):
 async def test_mindmap_token_refused_elsewhere(delegate_client):
     r = await delegate_client.get(TASKS, headers=MINDMAP)
     assert r.status_code == 401
-    r = await delegate_client.post(TASKS, json={"title": "t"}, headers=MINDMAP)
+    r = await post_task(delegate_client, json={"title": "t"}, headers=MINDMAP)
     assert r.status_code == 401
 
 
