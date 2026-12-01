@@ -549,13 +549,13 @@ async def test_unapproved_spec_row_is_removed_not_started(
 
 async def test_answer_start_resumes_with_project_default_preset(pool, conn, fake, client, presets):
     default = str(fake.add_preset("dflt", is_default=True, project="a").id)
-    spec_id, a, gate_id = await queued(pool, "a", None, gate=True, trigger="answer")
+    spec_id, a, gate_id = await queued(pool, "a", None, gate=True, trigger="unblock")
     await configure(pool, "a", 2, 90)
     assert await run(pool, client, presets) is True
     (session,) = created(fake)
     assert session["preset_id"] == default
     key = spec_key(spec_id)
-    prompt = start_prompt(key, f"{PUBLIC}/specs/{key}", f"T-{gate_id}", "answer")
+    prompt = start_prompt(key, f"{PUBLIC}/specs/{key}", f"T-{gate_id}", "unblock")
     assert prompt.startswith(f"All decisions on spec {key} were answered")
     (msg,) = fake.messages.values()
     assert msg["text"] == f"{prompt}\n\n{marker(MARKER_KIND, a)}"

@@ -79,8 +79,8 @@ def start_prompt(
     spec_key: str, spec_url: str, gate_task_key: str | None, trigger: str = "approval"
 ) -> str:
     """The whole start prompt: keys, a link and fixed workflow text, never any spec content. An
-    `answer` start resumes an implementation that waited on decisions."""
-    if trigger == "answer":
+    `unblock` start resumes an implementation that waited on decisions."""
+    if trigger == "unblock":
         return (
             f"All decisions on spec {spec_key} were answered and nobody is implementing it:"
             f" {spec_url}. Gate task: {gate_task_key or 'none'}. Resume its implementation in the"
@@ -171,7 +171,7 @@ async def handle_new(
 ) -> bool | None:
     """Handle one due `new` start. None: nothing due; True: the row moved on (nudged, queued or
     failed); False: the orchestrator failed, the row stays `new` on its own retry schedule. A
-    live spec session (any candidate, S-140 Q9) is nudged instead of starting one; an answer
+    live spec session (any candidate, S-140 Q9) is nudged instead of starting one; an unblock
     start nudges it to continue (Q10)."""
     failed = None
     async with pool.connection() as conn:
@@ -202,7 +202,7 @@ async def handle_new(
                 owner = live
                 store = _MessageStore()
                 run = RunRef(start.id, "", "", None, None, datetime.now(UTC))
-                write = resume_text if start.trigger == "answer" else nudge_text
+                write = resume_text if start.trigger == "unblock" else nudge_text
                 text = write(spec_key(start.spec_id), public_url.rstrip("/"))
                 nudged = await deliver(
                     client, store, run, owner, text, marker(MARKER_KIND, start.id)

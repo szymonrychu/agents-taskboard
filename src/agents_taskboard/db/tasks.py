@@ -250,7 +250,7 @@ async def patch_task(  # noqa: C901, PLR0912
                 },
             )
             for spec_id in specs:
-                await sync_blocked(conn, actor, spec_id)
+                await sync_blocked(conn, actor, spec_id, owner_session=actor.session_id)
         if "project" in changed:
             await append_event(
                 conn,

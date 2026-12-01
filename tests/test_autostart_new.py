@@ -223,7 +223,9 @@ def test_resume_text_is_fixed_template():
 
 async def test_answer_start_nudges_live_asker_to_continue(pool, conn, fake, client):
     asker = add_session(fake)
-    spec_id, start_id = await new_start(pool, "a", str(uuid.uuid4()), trigger="answer", asker=asker)
+    spec_id, start_id = await new_start(
+        pool, "a", str(uuid.uuid4()), trigger="unblock", asker=asker
+    )
     assert await run(pool, client) is True
     (msg,) = fake.messages.values()
     assert msg["session_id"] == asker
@@ -233,7 +235,7 @@ async def test_answer_start_nudges_live_asker_to_continue(pool, conn, fake, clie
 
 
 async def test_answer_start_with_nobody_live_enqueues(pool, conn, fake, client):
-    _, start_id = await new_start(pool, "a", None, trigger="answer", asker=str(uuid.uuid4()))
+    _, start_id = await new_start(pool, "a", None, trigger="unblock", asker=str(uuid.uuid4()))
     assert await run(pool, client) is True
     assert row(conn, start_id)[:3] == ("queued", None, 1)
     assert not fake.messages
@@ -278,7 +280,7 @@ async def test_last_started_session_is_a_candidate(pool, conn, fake, client):
     )
     async with pool.connection() as aconn:
         event_id = await append_spec_event(aconn, spec_id, USER, "spec_unblocked", {})
-        second = await repo.insert_start(aconn, spec_id, event_id, "default", trigger="answer")
+        second = await repo.insert_start(aconn, spec_id, event_id, "default", trigger="unblock")
     assert await run(pool, client) is True
     (msg,) = fake.messages.values()
     assert msg["session_id"] == started

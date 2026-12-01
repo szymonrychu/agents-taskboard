@@ -201,7 +201,7 @@ async def withdraw_decision(
         await append_event(conn, task_id, actor, "decision_withdrawn", detail)
         await notify_changed(conn, task_id)
         if spec_id is not None:
-            await sync_blocked(conn, actor, spec_id)
+            await sync_blocked(conn, actor, spec_id, owner_session=actor.session_id)
         return await get_decision(conn, actor, decision_id)
 
 
@@ -218,7 +218,7 @@ async def answer_decision(
     reference. None when it was already answered, withdrawn or expired. Event, notice for the
     asking session (one per approval, folded per task for a question) and NOTIFY share the
     transaction. The answer recomputes the spec's block; the last answer on a blocked approved
-    spec queues a start with trigger `answer` (S-140 Q8)."""
+    spec queues a start (S-140 Q8)."""
     async with conn.transaction():
         # lock order spec, decision, task: patch_spec and the step writes lock the spec first, and
         # two concurrent last answers serialise on the spec row (S-78)
@@ -260,22 +260,11 @@ async def _after_answer(
     kind: str,
     asking_session: str,
 ) -> None:
-    """S-78 approve on the last question, else recompute the block; leaving blocked back to
-    approved queues one answer start (deduplicated like an approval start)."""
+    """S-78 approve on the last question, else recompute the block (an unblock to approved
+    queues a start owned by the asking session)."""
     if kind == "question" and await approve_on_last_answer(conn, USER, spec, task_id, decision_id):
         return
-    moved = await sync_blocked(conn, USER, spec["id"])
-    if moved is not None and moved.to_status == "approved":
-        from agents_taskboard.db.spec_starts import insert_start
-
-        await insert_start(
-            conn,
-            spec["id"],
-            moved.event_id,
-            spec["project"],
-            trigger="answer",
-            owner_session=asking_session,
-        )
+    await sync_blocked(conn, USER, spec["id"], owner_session=asking_session)
 
 
 async def _decision_spec(conn: psycopg.AsyncConnection, decision_id: int) -> int | None:
@@ -331,7 +320,10 @@ async def expire_approvals(conn: psycopg.AsyncConnection, limit: int = EXPIRE_BA
             (limit,),
         )
         rows = await cur.fetchall()
+        askers: dict[int, str] = {}
         for decision_id, task_id, asking_session in rows:
+            spec_of = await conn.execute("SELECT spec_id FROM tasks WHERE id = %s", (task_id,))
+            askers.setdefault((await spec_of.fetchone())[0], asking_session)
             await touch_task(conn, USER, task_id)
             await append_event(
                 conn, task_id, USER, "decision_expired", {"decision_id": decision_id, "by": "sweep"}
@@ -339,7 +331,7 @@ async def expire_approvals(conn: psycopg.AsyncConnection, limit: int = EXPIRE_BA
             await enqueue_approval_notice(conn, task_id, asking_session, decision_id)
             await notify_changed(conn, task_id)
         for spec_id in spec_ids:
-            await sync_blocked(conn, USER, spec_id)
+            await sync_blocked(conn, USER, spec_id, owner_session=askers.get(spec_id))
         return len(rows)
 
 

@@ -668,18 +668,21 @@ async def test_agent_approve_after_all_answered_200(service_client, web_client):
     assert (await approve(service_client, key)).status_code == 200
 
 
-async def test_closed_task_decision_does_not_block(service_client):
+async def test_closed_task_decision_blocks(service_client):
+    # S-140 Q13: decisions on tasks of any status block the spec; the approval check agrees
     key = await make_spec(service_client)
     done = await add_task(service_client, key, "done one")
     dropped = await add_task(service_client, key, "dropped one")
-    await ask(service_client, done)
-    await ask(service_client, dropped)
+    d_done = await ask(service_client, done)
+    d_dropped = await ask(service_client, dropped)
     for task, status in ((done, "done"), (dropped, "dropped")):
         r = await service_client.patch(
             f"{TASKS}/{task}", json={"version": 1, "status": status}, headers=agent()
         )
         assert r.status_code == 200, r.text
-    assert (await approve(service_client, key)).status_code == 200
+    r = await approve(service_client, key)
+    assert err(r) == (409, "decisions_open")
+    assert [d["id"] for d in r.json()["error"]["decisions"]] == [d_done, d_dropped]
 
 
 async def test_superleader_approves_with_open_decisions(service_client):
@@ -727,7 +730,7 @@ async def test_gate_approvable_and_open_decisions(service_client, web_client):
     gone = await add_task(service_client, key, "gone")
     d_own = await ask(service_client, own, "Own?")
     d_step = await ask(service_client, keys[1], "Step?")
-    await ask(service_client, gone, "Gone?")
+    d_gone = await ask(service_client, gone, "Gone?")
     r = await service_client.patch(
         f"{TASKS}/{gone}", json={"version": 1, "status": "dropped"}, headers=agent()
     )
@@ -737,15 +740,16 @@ async def test_gate_approvable_and_open_decisions(service_client, web_client):
     assert g["open_decisions"] == [
         {"task": keys[1], "id": d_step, "question": "Step?"},
         {"task": own, "id": d_own, "question": "Own?"},
+        {"task": gone, "id": d_gone, "question": "Gone?"},
     ]
-    for task, d in ((own, d_own), (keys[1], d_step)):
+    for task, d in ((own, d_own), (keys[1], d_step), (gone, d_gone)):
         r = await web_client.post(f"{TASKS}/{task}/decisions/{d}/answer", json={"choice": 0})
         assert r.status_code == 200, r.text
     g = await gate(service_client, key)
     assert (g["approvable"], g["open_decisions"]) == (True, [])
 
 
-async def test_open_approval_does_not_block_gate_or_approve(service_client, web_client):
+async def test_open_approval_blocks_approvable_not_gate(service_client, web_client):
     key = await make_spec(service_client)
     own = (
         await post_task(service_client, json={"title": "own", "spec": key}, headers=agent())
@@ -754,13 +758,11 @@ async def test_open_approval_does_not_block_gate_or_approve(service_client, web_
         f"{TASKS}/{own}/approvals", json={"title": "deploy?"}, headers=agent()
     )
     assert r.status_code == 201, r.text
+    approval = r.json()["id"]
     g = await gate(service_client, key)
-    assert (g["gate"], g["decisions"], g["approvable"], g["open_decisions"]) == (
-        "none",
-        [],
-        True,
-        [],
-    )
+    # S-140 Q13: an open approval blocks the spec, so it is not approvable; the gate stays none
+    assert (g["gate"], g["decisions"], g["approvable"]) == ("none", [], False)
+    assert [d["id"] for d in g["open_decisions"]] == [approval]
     # a question on a second linked task; its answer is the last one (S-78)
     other = (
         await post_task(service_client, json={"title": "other", "spec": key}, headers=agent())

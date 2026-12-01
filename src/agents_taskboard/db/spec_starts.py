@@ -105,10 +105,10 @@ async def insert_start(
     trigger: str = "approval",
     owner_session: str | None = None,
 ) -> int | None:
-    """Record one start for the event (an approval, or the unblock after the last answer with
-    trigger `answer` and the asking session as `owner_session`): ordinal is the spec's next. None
-    when the event already has a row or the spec already has an active one (new, queued or
-    in_progress): that row serves it."""
+    """Record one start for the event (an approval, or a `spec_unblocked` back to approved with
+    trigger `unblock` or `approval` and the resolving session as `owner_session`): ordinal is
+    the spec's next. None when the event already has a row or the spec already has an active one
+    (new, queued or in_progress): that row serves it."""
     await conn.execute("SELECT pg_advisory_xact_lock(hashtext('spec_start:' || %s))", (spec_id,))
     cur = await conn.execute(
         "SELECT 1 FROM spec_starts WHERE spec_id = %s"

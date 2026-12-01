@@ -19,7 +19,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from agents_taskboard.api.actors import Actor
-from agents_taskboard.db.blocked import sync_blocked, underlying
+from agents_taskboard.db.blocked import OPEN_ON_SPEC, sync_blocked, underlying
 from agents_taskboard.db.events import (
     append_event,
     append_spec_event,
@@ -584,8 +584,8 @@ class UserOnly(Exception):
 
 
 class DecisionsOpen(Exception):
-    """An agent tried to approve a spec while decisions on its open or in_progress linked tasks
-    are still open; `decisions` is the `open_spec_decisions` list."""
+    """An agent tried to approve a spec while decisions that block it are open (any kind, any
+    linked task); `decisions` is the `open_spec_decisions` list."""
 
     def __init__(self, decisions: list[dict[str, Any]]) -> None:
         super().__init__("open decisions on linked tasks")
@@ -642,18 +642,28 @@ async def list_specs(
 
 
 async def open_spec_decisions(conn: psycopg.AsyncConnection, spec_id: int) -> list[dict[str, Any]]:
-    """The open decisions on the spec's linked tasks whose status is open or in_progress (plan
-    steps are tasks and count; approvals never gate), as `{task, id, question}` by task id then
-    decision id. The one
-    query behind the agent approval check and the gate's `approvable`."""
+    """The open decisions that block the spec (S-140 Q13: any kind, on linked tasks of any
+    status, plan steps included), as `{task, id, question}` by task id then decision id. The one
+    query behind the agent approval check and the gate's `approvable`, so both agree with
+    `blocked`."""
     cur = await conn.cursor(row_factory=dict_row).execute(
-        "SELECT 'T-' || t.id AS task, d.id, d.question FROM decisions d"
-        " JOIN tasks t ON t.id = d.task_id"
-        " WHERE t.spec_id = %s AND t.status IN ('open', 'in_progress') AND d.status = 'open'"
-        " AND d.kind = 'question' ORDER BY t.id, d.id",
+        f"SELECT 'T-' || t.id AS task, d.id, d.question {OPEN_ON_SPEC} ORDER BY t.id, d.id",
         (spec_id,),
     )
     return list(await cur.fetchall())
+
+
+async def _open_questions(conn: psycopg.AsyncConnection, spec_id: int) -> bool:
+    """Any open question on the spec's open or in_progress linked tasks: what S-78 waits for
+    before it approves on the last answer (an open approval does not hold it back; it keeps the
+    approved spec blocked instead)."""
+    cur = await conn.execute(
+        "SELECT 1 FROM decisions d JOIN tasks t ON t.id = d.task_id WHERE t.spec_id = %s"
+        " AND t.status IN ('open', 'in_progress') AND d.status = 'open' AND d.kind = 'question'"
+        " LIMIT 1",
+        (spec_id,),
+    )
+    return await cur.fetchone() is not None
 
 
 async def record_spec_update(
@@ -670,7 +680,7 @@ async def record_spec_update(
     (`after` is the spec row as written: project, assignee_session, created_by_session). The
     owner approving its own spec starts nothing (S-51 Q2); every other approval queues one start,
     whose nudge replaces the generic spec notice. An approval that leaves the spec blocked queues
-    nothing: the answer that unblocks it does (S-140 Q8)."""
+    nothing: whatever unblocks it does (`sync_blocked`, S-140 Q8)."""
     if approved:
         detail["versions"] = {d["path"]: d["version"] for d in await list_documents(conn, spec_id)}
     event_id = await append_spec_event(conn, spec_id, actor, "spec_updated", detail)
@@ -704,7 +714,7 @@ async def approve_on_last_answer(
     keeps `status.to == approved`."""
     spec_id = spec["id"]
     status = underlying(spec["status"], spec["previous_status"])
-    if status not in ("draft", "review") or await open_spec_decisions(conn, spec_id):
+    if status not in ("draft", "review") or await _open_questions(conn, spec_id):
         return False
     cur = await conn.execute(
         "SELECT 1 FROM tasks WHERE id = %s AND spec_id = %s AND step IS NULL", (task_id, spec_id)
@@ -730,7 +740,7 @@ async def approve_on_last_answer(
         "by": "decisions_answered",
         "decision_id": decision_id,
     }
-    await sync_blocked(conn, actor, spec_id)
+    await sync_blocked(conn, actor, spec_id, queue_start=False)
     await record_spec_update(conn, actor, spec_id, spec, detail, approved=True)
     return True
 
@@ -842,7 +852,7 @@ async def patch_spec(  # noqa: C901, PLR0912
             detail["project"] = {"from": row["project"], "to": changed["project"]}
             await _moved(conn, actor, spec_id, row["project"], changed["project"])
         if "status" in changed:
-            await sync_blocked(conn, actor, spec_id)
+            await sync_blocked(conn, actor, spec_id, queue_start=False)
         await record_spec_update(
             conn,
             actor,

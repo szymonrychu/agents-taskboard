@@ -1,4 +1,4 @@
-"""Spec "blocked" (S-140 Q12-Q14) and the answer-triggered start (Q8)."""
+"""Spec "blocked" (S-140 Q12-Q14) and the start queued when a spec unblocks (Q8)."""
 
 import pytest
 from test_api_steps import ask, make_spec
@@ -8,6 +8,7 @@ from test_decisions import WITHDRAW
 from test_scope import ORCH, orchestrator
 
 from agents_taskboard.api.app import PREFIX
+from agents_taskboard.db.decisions import expire_approvals
 from agents_taskboard.projects import ProjectLookup
 
 SPECS = f"{PREFIX}/specs"
@@ -180,14 +181,14 @@ async def test_document_write_on_blocked_approved_returns_to_review(
     assert view(await spec(web_client, key)) == ("blocked", "review", 1, 0)
 
 
-async def test_last_answer_on_approved_spec_queues_answer_start(service_client, web_client, conn):
+async def test_last_answer_on_approved_spec_queues_unblock_start(service_client, web_client, conn):
     key, task = await approved_spec(service_client, web_client, conn)
     did = await ask(service_client, task)
     assert view(await spec(web_client, key)) == ("blocked", "approved", 1, 0)
     await answer(web_client, task, did)
     assert view(await spec(web_client, key)) == ("approved", None, 0, 0)
     asker = conn.execute("SELECT asking_session FROM decisions WHERE id = %s", (did,)).fetchone()
-    assert starts(conn)[-1] == ("answer", "new", asker[0])
+    assert starts(conn)[-1] == ("unblock", "new", asker[0])
 
 
 async def test_answer_leaving_another_open_queues_nothing(service_client, web_client, conn):
@@ -205,3 +206,70 @@ async def test_answer_with_active_start_adds_no_duplicate(service_client, web_cl
     did = await ask(service_client, task)
     await answer(web_client, task, did)
     assert starts(conn) == [("approval", "new", None)]
+
+
+def asker_of(conn, decision_id) -> str:
+    return conn.execute(
+        "SELECT asking_session FROM decisions WHERE id = %s", (decision_id,)
+    ).fetchone()[0]
+
+
+async def test_answer_after_approval_while_blocked_queues_approval_start(
+    service_client, web_client, conn
+):
+    key, task = await setup(service_client)
+    did = await ask(service_client, task)
+    assert (await patch(web_client, key, "approved")).status_code == 200
+    assert starts(conn) == []
+    await answer(web_client, task, did)
+    assert view(await spec(web_client, key)) == ("approved", None, 0, 0)
+    assert starts(conn) == [("approval", "new", asker_of(conn, did))]
+
+
+async def test_withdraw_unblocking_approved_spec_queues_start(service_client, web_client, conn):
+    key, task = await approved_spec(service_client, web_client, conn)
+    did = await ask(service_client, task)
+    r = await service_client.post(
+        f"{TASKS}/{task}/decisions/{did}/withdraw", json=WITHDRAW, headers=agent()
+    )
+    assert r.status_code == 200, r.text
+    assert view(await spec(web_client, key)) == ("approved", None, 0, 0)
+    assert starts(conn)[-1] == ("unblock", "new", asker_of(conn, did))
+
+
+async def test_expiry_unblocking_approved_spec_queues_start(service_client, web_client, conn, pool):
+    key, task = await approved_spec(service_client, web_client, conn)
+    did = (await ask_approval(service_client, task)).json()["id"]
+    conn.execute(
+        "UPDATE decisions SET expires_at = now() - interval '1 second' WHERE id = %s", (did,)
+    )
+    async with pool.connection() as aconn:
+        assert await expire_approvals(aconn) == 1
+    assert view(await spec(web_client, key)) == ("approved", None, 0, 0)
+    assert starts(conn)[-1] == ("unblock", "new", asker_of(conn, did))
+
+
+async def test_unlinking_task_unblocking_approved_spec_queues_start(
+    service_client, web_client, conn
+):
+    key, task = await approved_spec(service_client, web_client, conn)
+    await ask(service_client, task)
+    version = (await service_client.get(f"{TASKS}/{task}", headers=agent())).json()["version"]
+    r = await service_client.patch(
+        f"{TASKS}/{task}", json={"version": version, "spec": None}, headers=agent()
+    )
+    assert r.status_code == 200, r.text
+    assert view(await spec(web_client, key)) == ("approved", None, 0, 0)
+    assert [s[:2] for s in starts(conn)] == [("approval", "handled"), ("unblock", "new")]
+
+
+async def test_task_status_change_does_not_unblock(service_client, web_client, conn):
+    key, task = await approved_spec(service_client, web_client, conn)
+    await ask(service_client, task)
+    version = (await service_client.get(f"{TASKS}/{task}", headers=agent())).json()["version"]
+    r = await service_client.patch(
+        f"{TASKS}/{task}", json={"version": version, "status": "done"}, headers=agent()
+    )
+    assert r.status_code == 200, r.text
+    assert view(await spec(web_client, key)) == ("blocked", "approved", 1, 0)
+    assert len(starts(conn)) == 1
