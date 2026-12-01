@@ -19,7 +19,7 @@ from agents_taskboard.autostart import (
 )
 from agents_taskboard.db import spec_starts as repo
 from agents_taskboard.db.events import append_spec_event
-from agents_taskboard.db.project_settings import put_settings
+from agents_taskboard.db.project_settings import patch_settings
 from agents_taskboard.db.specs import spec_key
 from agents_taskboard.notifier import run_notifier
 from agents_taskboard.presets import PresetLookup
@@ -103,7 +103,11 @@ async def queued(
 
 async def configure(pool, project: str, limit: int | None, pct: int | None) -> None:
     async with pool.connection() as conn:
-        await put_settings(conn, project, limit, pct)
+        await patch_settings(
+            conn,
+            project,
+            {"enabled": True, "max_active_sessions": limit, "max_usage_pct": pct},
+        )
 
 
 async def run(pool, client, presets, usage=LOW) -> bool:
@@ -578,3 +582,28 @@ async def test_blocked_approved_spec_start_is_kept(pool, conn, fake, client, pre
     await configure(pool, "a", 5, 90)
     assert await run(pool, client, presets) is True
     assert row(conn, a)[:2] == ("handled", "started")
+
+
+async def test_disabled_project_holds_and_starts_after_enable(
+    pool, conn, fake, client, presets, preset
+):
+    _, a, _ = await queued(pool, "a", preset)
+    await configure(pool, "a", 2, 90)
+    async with pool.connection() as c:
+        await patch_settings(c, "a", {"enabled": False})
+    assert await run(pool, client, presets) is False
+    assert row(conn, a)[:4] == ("queued", None, 1, "autostart_off")
+    assert not created(fake)
+    async with pool.connection() as c:
+        got = await patch_settings(c, "a", {"enabled": True})
+    assert (got.max_active_sessions, got.max_usage_pct) == (2, 90)
+    assert await run(pool, client, presets) is True
+    assert row(conn, a)[:2] == ("handled", "started")
+
+
+async def test_enabled_with_a_limit_unset_holds(pool, conn, fake, client, presets, preset):
+    _, a, _ = await queued(pool, "a", preset)
+    await configure(pool, "a", 2, None)
+    assert await run(pool, client, presets) is False
+    assert row(conn, a)[3] == "autostart_off"
+    assert not created(fake)

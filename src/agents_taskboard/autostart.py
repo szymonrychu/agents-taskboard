@@ -394,7 +394,7 @@ async def _serve_project(  # noqa: C901, PLR0911
         if (await cur.fetchone())[0]:
             return False
         hold: str | None = None
-        if settings.max_active_sessions is None or settings.max_usage_pct is None:
+        if not settings.on:
             hold = "autostart_off"
         elif head.session_id is None and active >= settings.max_active_sessions:
             # a requeued start whose session already exists holds its own slot

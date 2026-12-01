@@ -66,6 +66,7 @@ def test_applies_twice_idempotent(empty_db_url):
         "0009_spec_blocked.sql",
         "0010_unblock_review.sql",
         "0011_spec_in_progress.sql",
+        "0012_autostart_enabled.sql",
     ]
     assert run_migrations(empty_db_url, PACKAGE) == []
     with psycopg.connect(empty_db_url) as conn:
@@ -250,6 +251,7 @@ def test_migration_backfills_default(empty_db_url):
         "0009_spec_blocked.sql",
         "0010_unblock_review.sql",
         "0011_spec_in_progress.sql",
+        "0012_autostart_enabled.sql",
     ]
     with psycopg.connect(empty_db_url) as conn:
         assert conn.execute("SELECT project FROM tasks").fetchall() == [("default",)]
@@ -321,6 +323,7 @@ def test_legacy_withdrawn_row_survives_check(empty_db_url):
         "0009_spec_blocked.sql",
         "0010_unblock_review.sql",
         "0011_spec_in_progress.sql",
+        "0012_autostart_enabled.sql",
     ]
     with psycopg.connect(empty_db_url) as conn:
         row = conn.execute(
@@ -758,3 +761,27 @@ def test_spec_in_progress_backfills_specs_with_claimed_steps(conn):
     ]
     assert conn.execute("SELECT count(*) FROM spec_starts").fetchone() == (0,)
     assert conn.execute("SELECT count(*) FROM events WHERE spec_id IS NOT NULL").fetchone() == (0,)
+
+
+def test_autostart_enabled_backfills_configured_projects(conn):
+    """0012 turns on exactly the projects with both limits set, keeps the values, and a re-run
+    does not re-enable a project the user switched off."""
+    migration = (resources.files(PACKAGE) / "migrations" / "0012_autostart_enabled.sql").read_text()
+    conn.execute("ALTER TABLE project_settings DROP COLUMN enabled")
+    for project, sessions, pct in (("both", 2, 80), ("one", 2, None), ("none", None, None)):
+        conn.execute(
+            "INSERT INTO project_settings (project, max_active_sessions, max_usage_pct)"
+            " VALUES (%s, %s, %s)",
+            (project, sessions, pct),
+        )
+    conn.execute(migration)
+    rows = conn.execute(
+        "SELECT project, max_active_sessions, max_usage_pct, enabled FROM project_settings"
+        " ORDER BY project"
+    ).fetchall()
+    assert rows == [("both", 2, 80, True), ("none", None, None, False), ("one", 2, None, False)]
+    conn.execute("UPDATE project_settings SET enabled = false WHERE project = 'both'")
+    conn.execute(migration)
+    assert conn.execute(
+        "SELECT enabled FROM project_settings WHERE project = 'both'"
+    ).fetchone() == (False,)

@@ -556,6 +556,7 @@ class ProjectQueue(_Strict):
     project: str
     max_active_sessions: int | None
     max_usage_pct: int | None
+    enabled: bool
     state: AutostartState
     items: list[QueueItem]
 
@@ -578,15 +579,38 @@ class QueueMove(_Strict):
 
 
 class AutostartPut(_Strict):
-    """Both keys are required; null unsets a limit (autostart stays off until both are set)."""
+    """Both limit keys are required; null unsets one (autostart stays off until both are set).
+    `enabled` omitted keeps the stored value."""
 
     max_active_sessions: Annotated[int, Field(ge=1, le=1000)] | None
     max_usage_pct: Annotated[int, Field(ge=1, le=100)] | None
+    enabled: bool | None = None
+
+
+class AutostartPatch(_Strict):
+    """A superleader's partial change of a project's autostart: omitted keeps the stored value,
+    null unsets a limit; at least one of the three."""
+
+    project: str
+    enabled: bool | None = None
+    max_active_sessions: Annotated[int, Field(ge=1, le=1000)] | None = None
+    max_usage_pct: Annotated[int, Field(ge=1, le=100)] | None = None
+
+    @model_validator(mode="after")
+    def _something_to_change(self) -> Self:
+        if self.enabled is None and not (
+            {"max_active_sessions", "max_usage_pct"} & self.model_fields_set
+        ):
+            raise ValueError("give at least one of enabled, max_active_sessions, max_usage_pct")
+        if "enabled" in self.model_fields_set and self.enabled is None:
+            raise ValueError("enabled cannot be null")
+        return self
 
 
 class AutostartView(_Strict):
     project: str
     max_active_sessions: int | None
     max_usage_pct: int | None
+    enabled: bool
     configured: bool
     updated_at: Timestamp | None

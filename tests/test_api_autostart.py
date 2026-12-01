@@ -44,8 +44,8 @@ def queue_row(conn, spec_key: str, project: str, position: int | None, **cols) -
 
 def configure(conn, project: str, sessions=2, pct=80) -> None:
     conn.execute(
-        "INSERT INTO project_settings (project, max_active_sessions, max_usage_pct)"
-        " VALUES (%s, %s, %s)",
+        "INSERT INTO project_settings (project, max_active_sessions, max_usage_pct, enabled)"
+        " VALUES (%s, %s, %s, true)",
         (project, sessions, pct),
     )
 
@@ -61,6 +61,7 @@ async def test_settings_get_unconfigured_returns_nulls(web_client):
         "project": "a",
         "max_active_sessions": None,
         "max_usage_pct": None,
+        "enabled": False,
         "configured": False,
         "updated_at": None,
     }
@@ -300,3 +301,114 @@ async def test_queue_route_not_captured_by_spec_key(service_client, web_client):
     assert r.status_code == 200 and r.json() == {"projects": []}
     r = await web_client.get(QUEUE)
     assert r.status_code == 200
+
+
+LIMITS = f"{QUEUE}/limits"
+
+
+def settings_row(conn, project: str = "a"):
+    return conn.execute(
+        "SELECT enabled, max_active_sessions, max_usage_pct, updated_by FROM project_settings"
+        " WHERE project = %s",
+        (project,),
+    ).fetchone()
+
+
+async def test_limits_patch_by_superleader_toggles_and_keeps_limits(service_client, conn):
+    configure(conn, "a", 2, 80)
+    spec = await spec_in(service_client, "a", "one")
+    queue_row(conn, spec, "a", 1)
+    r = await service_client.patch(LIMITS, json={"project": "a", "enabled": False}, headers=agent())
+    assert r.status_code == 200, r.text
+    body = r.json()
+    schemas.ProjectQueue.model_validate(body)
+    assert body["enabled"] is False and body["state"] == "off"
+    assert (body["max_active_sessions"], body["max_usage_pct"]) == (2, 80)
+    assert settings_row(conn) == (False, 2, 80, f"agent:{S1}")
+    r = await service_client.patch(LIMITS, json={"project": "a", "enabled": True}, headers=agent())
+    assert r.json()["state"] == "ready" and r.json()["enabled"] is True
+    assert settings_row(conn)[1:3] == (2, 80)
+
+
+async def test_limits_patch_partial_keeps_and_null_unsets(service_client, conn):
+    configure(conn, "a", 2, 80)
+    r = await service_client.patch(
+        LIMITS, json={"project": "a", "max_usage_pct": 50}, headers=agent()
+    )
+    assert settings_row(conn)[:3] == (True, 2, 50) and r.json()["state"] == "idle"
+    r = await service_client.patch(
+        LIMITS, json={"project": "a", "max_active_sessions": None}, headers=agent()
+    )
+    assert settings_row(conn)[:3] == (True, None, 50) and r.json()["state"] == "off"
+
+
+async def test_limits_patch_new_project_starts_disabled(service_client, conn):
+    r = await service_client.patch(
+        LIMITS, json={"project": "a", "max_active_sessions": 3}, headers=agent()
+    )
+    assert r.status_code == 200, r.text
+    assert settings_row(conn) == (False, 3, None, f"agent:{S1}")
+    assert r.json()["state"] == "off" and r.json()["enabled"] is False
+
+
+async def test_limits_patch_plain_agent_403_and_unchanged(service_client, conn):
+    configure(conn, "a", 2, 80)
+    r = await service_client.patch(
+        LIMITS, json={"project": "a", "enabled": False}, headers=agent(projects="a")
+    )
+    assert r.status_code == 403 and r.json()["error"]["code"] == "superleader_only"
+    assert settings_row(conn)[:3] == (True, 2, 80)
+
+
+async def test_limits_patch_by_user_on_every_listener(web_client, delegate_client, conn):
+    configure(conn, "a", 2, 80)
+    r = await web_client.patch(LIMITS, json={"project": "a", "enabled": False})
+    assert r.status_code == 200 and settings_row(conn)[::3] == (False, "user:web")
+    r = await delegate_client.patch(LIMITS, json={"project": "a", "enabled": True})
+    assert r.status_code == 200 and settings_row(conn)[::3] == (True, "user:delegate")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"project": "a"},
+        {"project": "a", "enabled": None},
+        {"project": "a", "max_active_sessions": 0},
+        {"project": "a", "max_active_sessions": 1001},
+        {"project": "a", "max_usage_pct": 101},
+        {"project": "a", "extra": 1},
+        {"enabled": True},
+    ],
+)
+async def test_limits_patch_bad_body_422(service_client, conn, body):
+    r = await service_client.patch(LIMITS, json=body, headers=agent())
+    assert r.status_code == 422 and r.json()["error"]["code"] == "invalid_request"
+    assert conn.execute("SELECT count(*) FROM project_settings").fetchone() == (0,)
+
+
+async def test_limits_patch_unknown_project_as_the_put(service_client, web_client, conn):
+    put = await web_client.put(
+        autostart("nope"), json={"max_active_sessions": 1, "max_usage_pct": 5}
+    )
+    r = await service_client.patch(
+        LIMITS, json={"project": "nope", "enabled": True}, headers=agent()
+    )
+    assert r.status_code == put.status_code and r.json() == put.json()
+    assert conn.execute("SELECT count(*) FROM project_settings").fetchone() == (0,)
+
+
+async def test_put_without_enabled_keeps_it_and_with_enabled_sets_it(web_client, conn):
+    configure(conn, "a", 2, 80)
+    r = await web_client.put(autostart(), json={"max_active_sessions": 3, "max_usage_pct": 70})
+    assert r.json()["enabled"] is True and settings_row(conn) == (True, 3, 70, "user:web")
+    r = await web_client.put(
+        autostart(), json={"max_active_sessions": 3, "max_usage_pct": 70, "enabled": False}
+    )
+    assert r.json()["enabled"] is False and settings_row(conn)[:3] == (False, 3, 70)
+    r = await web_client.put(autostart(), json={"max_active_sessions": 4, "max_usage_pct": 60})
+    assert settings_row(conn)[:3] == (False, 4, 60)
+    assert (await web_client.get(autostart())).json()["enabled"] is False
+    states = (await web_client.get(QUEUE)).json()["projects"]
+    assert [(p["project"], p["enabled"], p["state"]) for p in states] == [("a", False, "off")]
+    r = await web_client.put(autostart("b"), json={"max_active_sessions": 1, "max_usage_pct": 5})
+    assert r.json()["enabled"] is False

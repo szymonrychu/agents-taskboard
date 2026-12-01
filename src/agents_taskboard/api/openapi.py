@@ -118,6 +118,7 @@ ROUTE_ERRORS: dict[tuple[str, str], tuple[int, ...]] = {
     ("post", "/specs/{key}/steps/next"): (403, 404, 422),
     ("get", "/specs/{key}/gate"): (403, 404),
     ("get", "/specs/queue"): (403,),
+    ("patch", "/specs/queue/limits"): (403, 422, 503),
     ("post", "/specs/queue/{start_id}/move"): (403, 404, 409, 422),
     ("delete", "/specs/queue/{start_id}"): (403, 404, 409),
     ("get", "/projects/{slug}/autostart"): (403,),
@@ -130,6 +131,7 @@ PROJECT_ROUTES = {
     ("post", "/specs"),
     ("patch", "/specs/{key}"),
     ("put", "/projects/{slug}/autostart"),
+    ("patch", "/specs/queue/limits"),
 }
 
 
