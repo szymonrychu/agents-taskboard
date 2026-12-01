@@ -7,6 +7,8 @@ withdraw its open decisions.
 
 from __future__ import annotations
 
+import base64
+import binascii
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Any, Literal
@@ -21,7 +23,7 @@ from agents_taskboard.db.events import append_event, notify_changed
 from agents_taskboard.db.notices import enqueue_approval_notice, enqueue_decision_notice
 from agents_taskboard.db.scope import scoped
 from agents_taskboard.db.specs import NotFound, approve_on_last_answer, lock_spec
-from agents_taskboard.db.tasks import task_key, task_url, touch_task
+from agents_taskboard.db.tasks import BadCursor, task_key, task_url, touch_task
 
 USER = Actor(kind="user")
 _COLUMNS = (
@@ -377,6 +379,21 @@ async def answer_approval(
         return reason, await get_decision(conn, USER, decision_id)
 
 
+def encode_approval_cursor(created_at: datetime, decision_id: int) -> str:
+    return base64.urlsafe_b64encode(f"{created_at.isoformat()}|{decision_id}".encode()).decode()
+
+
+def decode_approval_cursor(cursor: str) -> tuple[datetime, int]:
+    try:
+        stamp, raw_id = base64.urlsafe_b64decode(cursor.encode()).decode().split("|")
+        created_at = datetime.fromisoformat(stamp)
+        if created_at.tzinfo is None:
+            raise ValueError
+        return created_at, int(raw_id)
+    except (binascii.Error, ValueError, UnicodeDecodeError):
+        raise BadCursor("invalid cursor") from None
+
+
 async def list_approvals(
     conn: psycopg.AsyncConnection,
     actor: Actor,
@@ -385,17 +402,30 @@ async def list_approvals(
     session: str | None,
     project: str | None,
     limit: int,
-) -> list[tuple[Decision, str, str]]:
-    """Approvals (never questions) on the actor's tasks as (decision, task title, task project),
-    soonest expiry first. `open` also requires an unexpired `expires_at`; `all` is no status
-    filter."""
+    cursor: str | None = None,
+) -> tuple[list[tuple[Decision, str, str]], str | None]:
+    """Approvals (never questions) on the actor's tasks as (decision, task title, task project)
+    plus the cursor of the next page. `open` also requires an unexpired `expires_at` and lists
+    soonest expiry first (no paging: a cursor is rejected). `closed` is every approval that is not
+    live-open (answered, withdrawn, expired and open past expiry); `all` is no status filter. Every
+    other status than `open` lists newest first (created_at, id descending) and pages by keyset."""
     scope, params = scoped(actor)
     where = f"d.kind = 'approval'{scope}"
     if status == "open":
+        if cursor is not None:
+            raise BadCursor("cursor is not supported for status=open")
         where += " AND d.status = 'open' AND d.expires_at > now()"
-    elif status != "all":
-        where += " AND d.status = %s"
-        params.append(status)
+        order = "d.expires_at, d.id"
+    else:
+        if status == "closed":
+            where += " AND (d.status <> 'open' OR d.expires_at <= now())"
+        elif status != "all":
+            where += " AND d.status = %s"
+            params.append(status)
+        if cursor is not None:
+            where += " AND (d.created_at, d.id) < (%s, %s)"
+            params.extend(decode_approval_cursor(cursor))
+        order = "d.created_at DESC, d.id DESC"
     if session is not None:
         where += " AND d.asking_session = %s"
         params.append(session)
@@ -406,11 +436,16 @@ async def list_approvals(
     await cur.execute(
         f"SELECT {_COLUMNS}, t.title AS task_title, t.project AS task_project"
         f" FROM {_FROM} JOIN tasks t ON t.id = d.task_id WHERE {where}"
-        " ORDER BY d.expires_at, d.id LIMIT %s",
-        (*params, limit),
+        f" ORDER BY {order} LIMIT %s",
+        (*params, limit + 1),
     )
     out = []
     for row in await cur.fetchall():
         title, proj = row.pop("task_title"), row.pop("task_project")
         out.append((Decision(**row), title, proj))
-    return out
+    next_cursor = None
+    if len(out) > limit:
+        out = out[:limit]
+        last = out[-1][0]
+        next_cursor = encode_approval_cursor(last.created_at, last.id)
+    return out, next_cursor

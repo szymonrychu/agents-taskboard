@@ -3232,6 +3232,7 @@
                 "answered",
                 "withdrawn",
                 "expired",
+                "closed",
                 "all"
               ],
               "title": "Status",
@@ -3280,6 +3281,22 @@
               "minimum": 1,
               "title": "Limit",
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
             }
           }
         ],

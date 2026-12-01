@@ -1,6 +1,7 @@
 from datetime import timedelta
 
 import httpx
+import pytest
 from test_api_tasks import S1, S2, TASKS, agent, create
 from test_decisions import WITHDRAW, ask, make
 
@@ -215,3 +216,88 @@ async def test_agent_lists_only_own(service_client):
 
 async def test_list_bad_status_422(web_client):
     assert (await web_client.get(f"{PREFIX}/approvals", params={"status": "x"})).status_code == 422
+
+
+async def _asked_and_closed(service_client, web_client, n=3):
+    key = (await create(service_client))["key"]
+    ids = [
+        (await ask_approval(service_client, key, client_key=f"k{i}")).json()["id"] for i in range(n)
+    ]
+    for did in ids:
+        await web_client.post(
+            f"{PREFIX}/approvals/answer", json={"items": [{"id": did, "verdict": "go"}]}
+        )
+    return key, ids
+
+
+@pytest.mark.parametrize("status", ["answered", "closed", "all"])
+async def test_non_open_lists_newest_first(service_client, web_client, status):
+    _, ids = await _asked_and_closed(service_client, web_client)
+    r = await web_client.get(f"{PREFIX}/approvals", params={"status": status})
+    assert [i["id"] for i in r.json()["items"]] == ids[::-1]
+    assert r.json()["next_cursor"] is None
+
+
+async def test_open_keeps_soonest_expiry_order(service_client, web_client):
+    key = (await create(service_client))["key"]
+    a = (await ask_approval(service_client, key, client_key="a")).json()["id"]
+    b = (await ask_approval(service_client, key, client_key="b", expires_in_seconds=3600)).json()[
+        "id"
+    ]
+    r = await web_client.get(f"{PREFIX}/approvals")
+    assert [i["id"] for i in r.json()["items"]] == [b, a]
+    assert r.json()["next_cursor"] is None
+
+
+async def test_closed_has_answered_withdrawn_expired_and_no_live_open(
+    service_client, web_client, conn
+):
+    key = (await create(service_client))["key"]
+    ids = {
+        n: (await ask_approval(service_client, key, client_key=n)).json()["id"]
+        for n in ("answered", "withdrawn", "expired", "open")
+    }
+    await web_client.post(
+        f"{PREFIX}/approvals/answer", json={"items": [{"id": ids["answered"], "verdict": "no_go"}]}
+    )
+    await service_client.post(
+        f"{TASKS}/{key}/decisions/{ids['withdrawn']}/withdraw", json=WITHDRAW, headers=agent()
+    )
+    conn.execute(
+        "UPDATE decisions SET expires_at = now() - interval '1 second' WHERE id = %s",
+        (ids["expired"],),
+    )
+    r = await web_client.get(f"{PREFIX}/approvals", params={"status": "closed"})
+    assert {i["id"] for i in r.json()["items"]} == {
+        ids["answered"],
+        ids["withdrawn"],
+        ids["expired"],
+    }
+
+
+@pytest.mark.parametrize("status", ["closed", "all"])
+@pytest.mark.parametrize("limit", [1, 2])
+async def test_cursor_pages_without_overlap(service_client, web_client, status, limit):
+    _, ids = await _asked_and_closed(service_client, web_client, n=5)
+    seen, cursor, pages = [], None, 0
+    while True:
+        params = {"status": status, "limit": limit}
+        if cursor:
+            params["cursor"] = cursor
+        body = (await web_client.get(f"{PREFIX}/approvals", params=params)).json()
+        seen += [i["id"] for i in body["items"]]
+        pages += 1
+        cursor = body["next_cursor"]
+        if cursor is None:
+            break
+    assert seen == ids[::-1]
+    assert pages == -(-5 // limit)
+
+
+@pytest.mark.parametrize(
+    ("status", "cursor"),
+    [("closed", "!!"), ("closed", "bm90LWEtY3Vyc29y"), ("all", ""), ("open", "MXwx")],
+)
+async def test_bad_cursor_422(web_client, status, cursor):
+    r = await web_client.get(f"{PREFIX}/approvals", params={"status": status, "cursor": cursor})
+    assert r.status_code == 422
