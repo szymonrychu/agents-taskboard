@@ -188,8 +188,9 @@ async def handle_new(
         if spec is None:
             await spec_starts.mark_failed(conn, start.id, "new", "spec_deleted")
             return True
-        if spec["status"] != "approved":
-            await _drop_unapproved(conn, start, "new")
+        reason = invalid_reason(spec["status"], start.trigger)
+        if reason is not None:
+            await _drop_invalid(conn, start, "new", reason)
             return True
         owner = await spec_owner(
             conn, start.spec_id, spec["assignee_session"], spec["created_by_session"]
@@ -239,11 +240,20 @@ async def _trigger_failed(conn, start: SpecStart, error: str) -> None:
     await notify_spec_changed(conn, start.spec_id)
 
 
-async def _drop_unapproved(conn, start: SpecStart, from_status: str) -> bool:
-    """Remove a start whose spec is not approved any more, with a spec event."""
-    if not await spec_starts.drop_unapproved(conn, start.id, from_status):
+def invalid_reason(status: str, trigger: str) -> str | None:
+    """Why a start may not run on a spec with `status` (the one under a block), or None. An
+    approved spec runs any start; an in_progress one only a resume (`unblock`), since an approval
+    start would put a second implementation on it (S-182 Q2 B)."""
+    if status == "approved" or (status == "in_progress" and trigger == "unblock"):
+        return None
+    return "spec_in_progress" if status == "in_progress" else "spec_not_approved"
+
+
+async def _drop_invalid(conn, start: SpecStart, from_status: str, reason: str) -> bool:
+    """Remove a start its spec no longer allows (`invalid_reason`), with a spec event."""
+    if not await spec_starts.drop_invalid(conn, start.id, from_status, reason):
         return False
-    detail = {"start_id": start.id, "reason": "spec_not_approved"}
+    detail = {"start_id": start.id, "reason": reason}
     await append_spec_event(
         conn, start.spec_id, AUTOSTART_ACTOR, "implementation_trigger_removed", detail
     )
@@ -404,8 +414,9 @@ async def _serve_project(  # noqa: C901, PLR0911
         spec = await cur.fetchone()
         if spec is None:
             return await spec_starts.mark_failed(conn, head.id, "queued", "spec_deleted")
-        if spec[1] != "approved":
-            return await _drop_unapproved(conn, head, "queued")
+        reason = invalid_reason(spec[1], head.trigger)
+        if reason is not None:
+            return await _drop_invalid(conn, head, "queued", reason)
     preset = spec[0] or await presets.project_default(project)
     if preset is None:
         return await _fail_no_preset(pool, head)

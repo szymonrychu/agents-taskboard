@@ -2,6 +2,14 @@
 
 Lessons that outlive a session. Newest first.
 
+## 2026-12-01 - spec status in_progress (S-182, T-930)
+
+- `in_progress` is a sixth spec status, written only by the taskboard in the transaction of the first `next_step(claim=True)` of a spec whose status (or status under a block) is approved: `status` or `previous_status` becomes in_progress, one `spec_updated` event `{fields, status: approved to in_progress, by: step_claimed, step}`, no version bump (like a block, it must not stale an agent's PATCH). Why: one writer per table and no reliance on agent prompts; rejected triggers were the handled start (owner self-approval queues none, a nudge is not acceptance), the gate task claim (held before approval) and an agent PATCH. Q3 A: only the claim triggers, a step status PATCH does not.
+- The claim now takes `FOR NO KEY UPDATE` on the spec instead of `FOR SHARE`: two share holders that both upgrade to write the status deadlock (reproduced: `test_concurrent_claims_transition_once_without_deadlock` fails with DeadlockDetected under FOR SHARE). Claims on one spec serialise; they last milliseconds. Lock order stays spec, then task.
+- PATCH `in_progress` is 422 like `blocked`; PATCH `approved` on in_progress is dropped (no version bump, no second approval start via `record_spec_update`). draft, review and archived are allowed; archive clears it. Q1 A: a document write keeps in_progress (only `approved` returns to review).
+- Q2 B: `autostart.invalid_reason` keeps a start when the status under the block is approved, or in_progress with trigger `unblock`; an `approval` start of an in_progress spec is removed with reason `spec_in_progress` (a second hive on a spec already being implemented). `spec_starts.drop_unapproved` became `drop_invalid(reason)`. `sync_blocked` queues a start on unblock to in_progress too, always trigger `unblock`, so a hive that died while blocked resumes (S-140 Q10).
+- Gate `approved` and `approved_versions` count in_progress as approved; the projects summary gained `specs.in_progress`. Migration 0011 widens both status CHECKs and backfills approved (or blocked over approved) specs with a step in in_progress or done, no events and no starts, like 0009 and 0010.
+
 ## 2026-11-28 - tests and lint trim (S-99 step 13)
 
 - Deleted config, structure and docs tests (test_settings, test_readme_api, test_chart, and test_ci_workflow down to the chart-version.sh script test, now `test_chart_version_script.py`) and the next_version script and its test; the release job calls `next-version` of agents-common pinned to its release tag. The chart render test task and CI step are gone; `lint:chart` stays.

@@ -24,6 +24,7 @@ from psycopg.types.json import Jsonb
 
 from agents_taskboard.api.actors import Actor
 from agents_taskboard.db import specs
+from agents_taskboard.db.blocked import underlying
 from agents_taskboard.db.events import (
     append_event,
     append_spec_event,
@@ -716,22 +717,27 @@ async def next_step(
 ) -> dict[str, Any] | None:
     """The first ready step in order, or None. With `claim` the caller becomes its assignee and
     it goes `in_progress` in one guarded update; the candidate row is taken with
-    `FOR UPDATE SKIP LOCKED`, so concurrent claims get different steps. Raises NotFound."""
+    `FOR UPDATE SKIP LOCKED`, so concurrent claims get different steps. A claim on an approved
+    spec (also under a block) moves the spec to `in_progress` (S-182). Raises NotFound."""
     scope, params = scoped(actor, "s.project")
-    # a claim share-locks the spec: it waits for a step-set write (which holds the spec and every
-    # step row) instead of skipping all its rows and answering "none ready"
-    share = " FOR SHARE" if claim else ""
+    # a claim locks the spec before its step (lock order spec, then task): it waits for a step-set
+    # write (which holds the spec and every step row) instead of skipping all its rows and
+    # answering "none ready", and serialises the in_progress transition. NO KEY UPDATE, not SHARE:
+    # two share holders that both upgrade to write the status would deadlock.
+    lock = " FOR NO KEY UPDATE" if claim else ""
     async with conn.transaction():
         cur = await conn.execute(
-            f"SELECT 1 FROM specs s WHERE s.id = %s AND s.deleted_at IS NULL{scope}{share}",
+            "SELECT s.status, s.previous_status FROM specs s"
+            f" WHERE s.id = %s AND s.deleted_at IS NULL{scope}{lock}",
             (spec_id, *params),
         )
-        if await cur.fetchone() is None:
+        spec = await cur.fetchone()
+        if spec is None:
             raise NotFound
-        lock = " FOR UPDATE OF t SKIP LOCKED" if claim else ""
+        skip = " FOR UPDATE OF t SKIP LOCKED" if claim else ""
         cur = await conn.execute(
             f"SELECT t.id FROM tasks t WHERE t.spec_id = %s AND t.step IS NOT NULL AND {_READY}"
-            f" ORDER BY t.step LIMIT 1{lock}",
+            f" ORDER BY t.step LIMIT 1{skip}",
             (spec_id,),
         )
         row = await cur.fetchone()
@@ -752,8 +758,35 @@ async def next_step(
             )
             await append_event(conn, task_id, actor, "updated", {"fields": ["assignee_session"]})
             await notify_changed(conn, task_id)
+            await _start_progress(conn, actor, spec_id, *spec, task_id)
         (step,) = await _step_rows(conn, "t.id = %s", (task_id,))
         return step
+
+
+async def _start_progress(
+    conn: psycopg.AsyncConnection,
+    actor: Actor,
+    spec_id: int,
+    status: str,
+    previous_status: str | None,
+    task_id: int,
+) -> None:
+    """Move the claim-locked spec from approved to `in_progress` (the status under a block when
+    blocked) with one `spec_updated` event and no version bump; any other status stays."""
+    if underlying(status, previous_status) != "approved":
+        return
+    column = "previous_status" if status == "blocked" else "status"
+    await conn.execute(
+        f"UPDATE specs SET {column} = 'in_progress', updated_at = now() WHERE id = %s", (spec_id,)
+    )
+    detail = {
+        "fields": ["status"],
+        "status": {"from": "approved", "to": "in_progress"},
+        "by": "step_claimed",
+        "step": task_key(task_id),
+    }
+    await append_spec_event(conn, spec_id, actor, "spec_updated", detail)
+    await notify_spec_changed(conn, spec_id)
 
 
 async def gate_task_id(conn: psycopg.AsyncConnection, spec_id: int) -> int | None:
@@ -768,10 +801,10 @@ async def gate_task_id(conn: psycopg.AsyncConnection, spec_id: int) -> int | Non
 
 async def get_gate(conn: psycopg.AsyncConnection, actor: Actor, spec_id: int) -> dict[str, Any]:
     """The spec's gate (T-116 Q2 A, Q3 A): status (the one under a block, S-140), the versions
-    of the current approval (null unless approved), the gate task and its decisions other than
-    withdrawn ones. `gate` is
-    `none` with no such decision, `waiting` with an open one, `open` when all are answered;
-    `approved` (also blocked over approved) never gates. `approvable` is true when no decision
+    of the current approval (null unless approved or in_progress), the gate task and its
+    decisions other than withdrawn ones. `gate` is `none` with no such decision, `waiting` with
+    an open one, `open` when all are answered; `approved` (approved or in_progress, also under a
+    block) never gates. `approvable` is true when no decision
     on the spec's open or in_progress linked tasks is open; `open_decisions` lists them (T-189).
     Raises NotFound (also outside the actor's projects)."""
     scope, params = scoped(actor, "s.project")
@@ -784,8 +817,9 @@ async def get_gate(conn: psycopg.AsyncConnection, actor: Actor, spec_id: int) ->
     if row is None:
         raise NotFound
     (under,) = row
+    approved = under in ("approved", "in_progress")
     approved_versions = None
-    if under == "approved":
+    if approved:
         cur = await conn.execute(
             "SELECT detail -> 'versions' FROM events WHERE spec_id = %s AND kind = 'spec_updated'"
             " AND detail -> 'status' ->> 'to' = 'approved' ORDER BY id DESC LIMIT 1",
@@ -816,7 +850,7 @@ async def get_gate(conn: psycopg.AsyncConnection, actor: Actor, spec_id: int) ->
         "gate_task": None if gate_id is None else task_key(gate_id),
         "decisions": decisions,
         "gate": gate,
-        "approved": under == "approved",
+        "approved": approved,
         "approvable": not open_,
         "open_decisions": open_,
     }

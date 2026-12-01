@@ -1065,6 +1065,7 @@
               "draft",
               "review",
               "approved",
+              "in_progress",
               "archived",
               "blocked"
             ],
@@ -1891,7 +1892,8 @@
                 "enum": [
                   "draft",
                   "review",
-                  "approved"
+                  "approved",
+                  "in_progress"
                 ],
                 "type": "string"
               },
@@ -1918,6 +1920,7 @@
               "draft",
               "review",
               "approved",
+              "in_progress",
               "archived",
               "blocked"
             ],
@@ -2117,6 +2120,7 @@
                   "draft",
                   "review",
                   "approved",
+                  "in_progress",
                   "archived",
                   "blocked"
                 ],
@@ -2365,7 +2369,8 @@
                 "enum": [
                   "draft",
                   "review",
-                  "approved"
+                  "approved",
+                  "in_progress"
                 ],
                 "type": "string"
               },
@@ -2385,6 +2390,7 @@
               "draft",
               "review",
               "approved",
+              "in_progress",
               "archived",
               "blocked"
             ],
@@ -3576,6 +3582,7 @@
                     "draft",
                     "review",
                     "approved",
+                    "in_progress",
                     "archived",
                     "blocked"
                   ],
