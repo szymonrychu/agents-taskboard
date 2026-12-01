@@ -36,8 +36,7 @@ def build_approval_router(  # noqa: C901
         ttl = body.expires_in_seconds or min(repo.DEFAULT_APPROVAL_TTL_SECONDS, max_ttl)
         answered = None
         if body.answered is not None:
-            choice = repo.VERDICT_CHOICE[body.answered.verdict]
-            given = {"choice": choice, "label": repo.APPROVAL_OPTIONS[choice]["label"]}
+            given = repo.verdict_answer(body.answered.verdict)
             answered = {**body.answered.model_dump(), "answer": given}
         try:
             async with pool_of(request).connection() as conn:

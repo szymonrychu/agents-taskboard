@@ -367,6 +367,12 @@ async def approval_outcome(
     return None if row is None else (row[0], row[1], row[2], row[3])
 
 
+def verdict_answer(verdict: Literal["go", "no_go"]) -> dict[str, Any]:
+    """The stored answer of an approval verdict: its Go / No-go `choice` and `label`."""
+    choice = VERDICT_CHOICE[verdict]
+    return {"choice": choice, "label": APPROVAL_OPTIONS[choice]["label"]}
+
+
 async def answer_approval(
     conn: psycopg.AsyncConnection,
     decision_id: int,
@@ -383,8 +389,7 @@ async def answer_approval(
         current = await get_decision(conn, USER, decision_id)
         if current is None or current.kind != "approval":
             return "not_found", None
-        choice = VERDICT_CHOICE[verdict]
-        given = {"choice": choice, "label": APPROVAL_OPTIONS[choice]["label"]}
+        given = verdict_answer(verdict)
         decision = await answer_decision(
             conn, decision_id, given, note, via=via, answer_ref=answer_ref
         )
@@ -403,6 +408,7 @@ def chat_answered(options: list[dict[str, Any]], reply: Any) -> dict[str, Any] |
     for index, option in enumerate(options):
         if option["label"] == reply.answer:
             given = {"choice": index, "label": reply.answer}
+            break
     return {"answer": given, "answer_ref": reply.answer_ref, "note": reply.note}
 
 
