@@ -131,7 +131,7 @@ async def test_patch_fields_and_stale(service_client):
         headers=agent(),
     )
     assert r.status_code == 200, r.text
-    assert (r.json()["title"], r.json()["status"], r.json()["version"]) == ("New", "blocked", 2)
+    assert (r.json()["title"], r.json()["status"], r.json()["version"]) == ("New", "review", 2)
     r = await service_client.patch(url, json={"version": 1, "title": "x"}, headers=agent())
     assert r.status_code == 412 and r.json()["error"]["code"] == "stale_version"
     r = await service_client.patch(url, json={"version": 2}, headers=agent())

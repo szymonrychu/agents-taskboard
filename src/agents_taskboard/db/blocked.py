@@ -1,11 +1,12 @@
 """Spec "blocked" (S-140 Q12, Q13): a stored status recomputed by every event that can change it.
 
-A live, non-archived spec is blocked while any task linked to it has an open decision (question
-or approval, any task status) or while its own status is `review` (waiting for the user's approve
-click). `previous_status` remembers the status it left and unblocking restores it. Callers run
-`sync_blocked` in the transaction of the event; it row-locks the spec itself. A block does not
-bump the spec version: it follows decisions, and a writer's PATCH stays valid across it. Lock
-order is spec before task everywhere (`lock_task_spec` takes a task's spec before the task).
+A live, non-archived spec is blocked only while a task linked to it has an open decision
+(question or approval, any task status); a spec in review or approved without one shows its own
+status (the owner dropped the review clause, S-140 Q12). `previous_status` remembers the
+status it left and unblocking restores it. Callers run `sync_blocked` in the transaction of the
+event; it row-locks the spec itself. A block does not bump the spec version: it follows
+decisions, and a writer's PATCH stays valid across it. Lock order is spec before task
+everywhere (`lock_task_spec` takes a task's spec before the task).
 
 One rule queues the start of an unblocked approved spec: every move from blocked (under approved)
 back to approved, whatever caused it (answer, withdraw, expiry, task unlink or move), queues one
@@ -23,7 +24,7 @@ import psycopg
 from agents_taskboard.api.actors import Actor
 from agents_taskboard.db.events import append_spec_event, notify_spec_changed
 
-# the decisions that block a spec (Q13): open, any kind, on any linked task of any status; the
+# the decisions that block a spec (Q12): open, any kind, on any linked task of any status; the
 # agent approval check and the gate (`open_spec_decisions`) read the same set
 OPEN_ON_SPEC = (
     "FROM decisions d JOIN tasks t ON t.id = d.task_id WHERE t.spec_id = %s AND d.status = 'open'"
@@ -84,7 +85,7 @@ async def sync_blocked(
         return None
     status, previous, project = row
     questions, approvals = await (await conn.execute(OPEN_COUNTS, (spec_id,))).fetchone()
-    want = questions + approvals > 0 or underlying(status, previous) == "review"
+    want = questions + approvals > 0
     if want == (status == "blocked"):
         return None
     if want:

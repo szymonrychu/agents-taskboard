@@ -192,7 +192,7 @@ async def test_accept_on_approved_spec_returns_to_review(service_client, web_cli
     r = await web_client.post(f"{comments_url(spec['key'])}/{c['id']}/accept", json={"version": 1})
     assert r.status_code == 201
     got = (await web_client.get(f"{SPECS}/{spec['key']}")).json()
-    assert (got["status"], got["previous_status"]) == ("blocked", "review")
+    assert (got["status"], got["previous_status"]) == ("review", None)
 
 
 async def test_accept_racing_push(service_client, web_client, conn):

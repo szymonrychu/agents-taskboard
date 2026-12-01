@@ -57,7 +57,7 @@ async def test_reapproval_after_document_write_inserts_second(service_client, we
     )
     assert r.status_code == 201, r.text
     spec = (await web_client.get(f"{SPECS}/{key}")).json()
-    assert (spec["status"], spec["previous_status"]) == ("blocked", "review")
+    assert (spec["status"], spec["previous_status"]) == ("review", None)
     r = await web_client.patch(
         f"{SPECS}/{key}", json={"version": spec["version"], "status": "approved"}
     )
@@ -255,7 +255,7 @@ async def test_answer_without_trigger_approves_nothing(service_client, web_clien
             headers=agent(),
         )
         assert r.status_code in (200, 201), r.text
-        assert (await web_client.get(f"{SPECS}/{key}")).json()["status"] == "blocked"
+        assert (await web_client.get(f"{SPECS}/{key}")).json()["status"] == "review"
         before = len(starts(conn))
         again = await ask(service_client, task, "later?")
         assert (await _answer(web_client, task, again)).status_code == 200
@@ -273,12 +273,12 @@ async def test_answer_without_trigger_approves_nothing(service_client, web_clien
         assert (await _answer(web_client, step_key, step_dec)).status_code == 200
     else:
         assert (await _answer(web_client, task, ids[0])).status_code == 200
-    # a review spec is blocked (S-140 Q13); the last answer on an approved spec queues its
+    # a review spec is not blocked (S-140 Q12); the last answer on an approved spec queues its
     # answer start (Q8), never an approval
     expected = {
         "approved": "approved",
         "archived": "archived",
-        "reapproved": "blocked",
+        "reapproved": "review",
         "other_open": "blocked",
     }.get(case, "draft")
     spec = conn.execute("SELECT status FROM specs WHERE id = %s", (sid,)).fetchone()[0]

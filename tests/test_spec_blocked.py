@@ -91,10 +91,17 @@ async def test_last_answer_on_blocked_draft_approves_and_records_transitions(
     ]
 
 
-async def test_review_is_blocked_without_decisions(service_client, web_client):
+async def test_review_without_decisions_is_not_blocked(service_client, web_client):
     key, _ = await setup(service_client)
     assert (await patch(web_client, key, "review")).status_code == 200
-    assert view(await spec(web_client, key)) == ("blocked", "review", 0, 0)
+    assert view(await spec(web_client, key)) == ("review", None, 0, 0)
+
+
+async def test_review_with_open_question_is_blocked_over_review(service_client, web_client):
+    key, task = await setup(service_client)
+    await patch(web_client, key, "review")
+    await ask(service_client, task)
+    assert view(await spec(web_client, key)) == ("blocked", "review", 1, 0)
 
 
 async def test_approval_kind_counts(service_client, web_client):
@@ -150,9 +157,7 @@ async def test_unlinking_the_task_unblocks(service_client, web_client):
     assert view(await spec(web_client, key)) == ("draft", None, 0, 0)
 
 
-async def test_approve_blocked_review_with_open_question_stays_blocked(
-    service_client, web_client, conn
-):
+async def test_approve_review_with_open_question_stays_blocked(service_client, web_client, conn):
     key, task = await setup(service_client)
     await ask(service_client, task)
     await patch(web_client, key, "review")
@@ -161,7 +166,7 @@ async def test_approve_blocked_review_with_open_question_stays_blocked(
     assert starts(conn) == []
 
 
-async def test_approve_blocked_review_without_decisions_approves(service_client, web_client, conn):
+async def test_approve_review_without_decisions_approves(service_client, web_client, conn):
     key, _ = await setup(service_client)
     await patch(web_client, key, "review")
     assert (await patch(web_client, key, "approved")).status_code == 200
