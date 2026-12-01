@@ -268,12 +268,14 @@ async def _after_answer(
 
 
 async def _decision_spec(conn: psycopg.AsyncConnection, decision_id: int) -> int | None:
-    """The spec worth locking for an open decision (unlocked read): its task is linked to a live
-    spec, else None. Rechecked under the lock."""
+    """The spec worth locking for an open, unexpired decision (unlocked read): its task is linked
+    to a live spec, else None. Rechecked under the lock. An expired one skips the lock, so its
+    answer loses on the guard without waiting on a sweep that holds the spec."""
     cur = await conn.execute(
         "SELECT t.spec_id FROM decisions d JOIN tasks t ON t.id = d.task_id"
         " JOIN specs s ON s.id = t.spec_id"
-        " WHERE d.id = %s AND d.status = 'open' AND s.deleted_at IS NULL",
+        " WHERE d.id = %s AND d.status = 'open' AND (d.expires_at IS NULL OR d.expires_at > now())"
+        " AND s.deleted_at IS NULL",
         (decision_id,),
     )
     row = await cur.fetchone()
@@ -302,22 +304,24 @@ async def unanswerable_reason(
 async def expire_approvals(conn: psycopg.AsyncConnection, limit: int = EXPIRE_BATCH) -> int:
     """Flip up to `limit` open approvals past their `expires_at` to expired, in one transaction;
     each gets a `decision_expired` event, an approval notice for the asking session and a NOTIFY.
-    Rows an answer holds locked are skipped (the answer wins or loses on its own guard). Returns
-    the number expired. The specs of the due approvals are locked first (spec before task) and
-    their block recomputed."""
+    Rows an answer holds locked are skipped (the answer wins or loses on its own guard), and so
+    are approvals whose spec another transaction holds (an answer locks the spec first): they
+    wait for the next sweep instead of blocking this one. Returns the number expired. The specs
+    of the due approvals are locked first (spec before task) and their block recomputed."""
     async with conn.transaction():
         cur = await conn.execute(
             "SELECT s.id FROM specs s WHERE s.id IN (SELECT t.spec_id FROM decisions d"
             " JOIN tasks t ON t.id = d.task_id WHERE d.kind = 'approval' AND d.status = 'open'"
-            " AND d.expires_at <= now()) ORDER BY s.id FOR UPDATE"
+            " AND d.expires_at <= now()) ORDER BY s.id FOR UPDATE SKIP LOCKED"
         )
         spec_ids = [r[0] for r in await cur.fetchall()]
         cur = await conn.execute(
-            "UPDATE decisions SET status = 'expired' WHERE id IN (SELECT id FROM decisions"
-            " WHERE kind = 'approval' AND status = 'open' AND expires_at <= now() ORDER BY id"
-            " LIMIT %s FOR UPDATE SKIP LOCKED) AND status = 'open'"
+            "UPDATE decisions SET status = 'expired' WHERE id IN (SELECT d.id FROM decisions d"
+            " JOIN tasks t ON t.id = d.task_id WHERE d.kind = 'approval' AND d.status = 'open'"
+            " AND d.expires_at <= now() AND (t.spec_id IS NULL OR t.spec_id = ANY(%s))"
+            " ORDER BY d.id LIMIT %s FOR UPDATE OF d SKIP LOCKED) AND status = 'open'"
             " RETURNING id, task_id, asking_session",
-            (limit,),
+            (spec_ids, limit),
         )
         rows = await cur.fetchall()
         askers: dict[int, str] = {}
