@@ -441,8 +441,9 @@ async def test_create_without_plan_is_422_naming_it(service_client):
     assert r.json()["error"]["missing"] == ["plan.md"]
 
 
-async def test_create_with_plan_lacking_mermaid_is_422_naming_it(service_client, web_client):
-    docs = [valid_docs()[0], {"path": "plan.md", "body": "# Plan\n```python\nx\n```\n"}]
+@pytest.mark.parametrize("fence", ["```python", "```mermaid-x"])
+async def test_create_with_plan_lacking_mermaid_is_422_naming_it(service_client, web_client, fence):
+    docs = [valid_docs()[0], {"path": "plan.md", "body": f"# Plan\n{fence}\nx\n```\n"}]
     r = await _create(service_client, docs)
     assert r.status_code == 422
     assert r.json()["error"]["missing"] == ["plan.md#mermaid"]
