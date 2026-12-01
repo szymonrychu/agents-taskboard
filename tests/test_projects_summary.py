@@ -41,7 +41,7 @@ async def test_summary_counts_per_project(web_client, service_client, conn):
 
     # every task create made its own draft spec: two in a, one each in b and default
     def drafts(n: int) -> dict[str, int]:
-        return {"draft": n, "review": 0, "approved": 0}
+        return {"draft": n, "review": 0, "approved": 0, "in_progress": 0}
 
     assert rows == {
         "a": {"project": "a", "open_tasks": 1, "waiting_decisions": 0, "specs": drafts(2)},
@@ -97,9 +97,9 @@ async def test_summary_spec_counts(web_client, service_client):
         "project": "a",
         "open_tasks": 0,
         "waiting_decisions": 0,
-        "specs": {"draft": 1, "review": 1, "approved": 1},
+        "specs": {"draft": 1, "review": 1, "approved": 1, "in_progress": 0},
     }
-    assert rows["b"]["specs"] == {"draft": 1, "review": 0, "approved": 0}
+    assert rows["b"]["specs"] == {"draft": 1, "review": 0, "approved": 0, "in_progress": 0}
     r = await service_client.get(SUMMARY, headers=agent(projects="b"))
     assert [x["project"] for x in r.json()] == ["b"]
     r = await web_client.get(SUMMARY, params={"project": "a"})

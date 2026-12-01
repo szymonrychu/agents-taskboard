@@ -188,8 +188,8 @@ class DecisionWithdraw(_Strict):
         return self
 
 
-SpecStatus = Literal["draft", "review", "approved", "archived", "blocked"]
-PreviousStatus = Literal["draft", "review", "approved"]
+SpecStatus = Literal["draft", "review", "approved", "in_progress", "archived", "blocked"]
+PreviousStatus = Literal["draft", "review", "approved", "in_progress"]
 SpecName = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,79}$")
 Note = Field(default=None, max_length=500)
 Sources = Field(default=[], max_length=20)

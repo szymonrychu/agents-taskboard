@@ -25,13 +25,16 @@ WITH t AS (
     SELECT s.project,
            count(*) FILTER (WHERE coalesce(s.previous_status, s.status) = 'draft') AS draft,
            count(*) FILTER (WHERE coalesce(s.previous_status, s.status) = 'review') AS review,
-           count(*) FILTER (WHERE coalesce(s.previous_status, s.status) = 'approved') AS approved
+           count(*) FILTER (WHERE coalesce(s.previous_status, s.status) = 'approved') AS approved,
+           count(*) FILTER (
+               WHERE coalesce(s.previous_status, s.status) = 'in_progress') AS in_progress
     FROM specs s
     WHERE s.deleted_at IS NULL AND s.status <> 'archived'{spec_scope}{spec_only}
     GROUP BY s.project
 )
 SELECT project, coalesce(t.open_tasks, 0), coalesce(t.waiting, 0),
-       coalesce(s.draft, 0), coalesce(s.review, 0), coalesce(s.approved, 0)
+       coalesce(s.draft, 0), coalesce(s.review, 0), coalesce(s.approved, 0),
+       coalesce(s.in_progress, 0)
 FROM t FULL JOIN s USING (project)
 ORDER BY project
 """
@@ -60,9 +63,14 @@ def build_router(actor_dep: Callable[..., Actor]) -> APIRouter:
                 "project": name,
                 "open_tasks": open_tasks,
                 "waiting_decisions": int(waiting),
-                "specs": {"draft": draft, "review": review, "approved": approved},
+                "specs": {
+                    "draft": draft,
+                    "review": review,
+                    "approved": approved,
+                    "in_progress": in_progress,
+                },
             }
-            for name, open_tasks, waiting, draft, review, approved in rows
+            for name, open_tasks, waiting, draft, review, approved, in_progress in rows
         ]
 
     return router

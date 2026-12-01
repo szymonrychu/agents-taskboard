@@ -797,9 +797,12 @@ async def patch_spec(  # noqa: C901, PLR0912
 
     `status` compares with and writes the status under a block (S-140): approving a blocked
     spec sets its remembered status, and it stays blocked while decisions are open; archiving
-    always unblocks. Nobody sets `blocked` directly."""
+    always unblocks. Nobody sets `blocked` or `in_progress` directly (S-182), and approving an
+    in_progress spec changes nothing."""
     if changes.get("status") == "blocked":
         raise InvalidRequest("blocked follows open decisions and cannot be set")
+    if changes.get("status") == "in_progress":
+        raise InvalidRequest("in_progress follows the first step claim and cannot be set")
     scope, params = scoped(actor, "s.project")
     async with conn.transaction():
         cur = await conn.cursor(row_factory=dict_row).execute(
@@ -816,6 +819,8 @@ async def patch_spec(  # noqa: C901, PLR0912
         was_blocked = row["status"] == "blocked"
         row["status"] = underlying(row["status"], row.pop("previous_status"))
         changed = {k: changes[k] for k in PATCH_FIELDS if k in changes and row[k] != changes[k]}
+        if row["status"] == "in_progress" and changed.get("status") == "approved":
+            del changed["status"]  # already past approval: a second start would queue
         if actor.kind == "agent":
             if changed.get("status") == "approved" and not actor.is_superleader:
                 open_ = await open_spec_decisions(conn, spec_id)

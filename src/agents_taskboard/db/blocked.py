@@ -8,9 +8,9 @@ event; it row-locks the spec itself. A block does not bump the spec version: it 
 decisions, and a writer's PATCH stays valid across it. Lock order is spec before task
 everywhere (`lock_task_spec` takes a task's spec before the task).
 
-One rule queues the start of an unblocked approved spec: every move from blocked (under approved)
-back to approved, whatever caused it (answer, withdraw, expiry, task unlink or move), queues one
-start, deduplicated by `insert_start`. Only the two approval writers (`patch_spec`,
+One rule queues the start of an unblocked approved spec: every move from blocked (under approved
+or in_progress) back to it, whatever caused it (answer, withdraw, expiry, task unlink or move),
+queues one start, deduplicated by `insert_start`. Only the two approval writers (`patch_spec`,
 `approve_on_last_answer`) opt out: `record_spec_update` queues their approval start. A task status
 change never moves the block (decisions on tasks of any status count).
 """
@@ -72,9 +72,9 @@ async def sync_blocked(
 ) -> Transition | None:
     """Move the spec into blocked (remembering its status) or back out (restoring it) as its
     open decisions and status require; records `spec_blocked` / `spec_unblocked`. None when
-    nothing changed (also for a deleted or archived spec). Unblocking to approved queues a start
-    (`owner_session`: the session that resolved the block, if any) unless `queue_start` is
-    False."""
+    nothing changed (also for a deleted or archived spec). Unblocking to approved or in_progress
+    queues a start (`owner_session`: the session that resolved the block, if any) unless
+    `queue_start` is False."""
     cur = await conn.execute(
         "SELECT status, previous_status, project FROM specs"
         " WHERE id = %s AND deleted_at IS NULL FOR UPDATE",
@@ -108,8 +108,8 @@ async def sync_blocked(
         "pending_approvals": approvals,
     }
     event_id = await append_spec_event(conn, spec_id, actor, kind, detail)
-    if dst == "approved" and queue_start:
-        await _queue_unblocked(conn, spec_id, event_id, project, owner_session)
+    if dst in ("approved", "in_progress") and queue_start:
+        await _queue_unblocked(conn, spec_id, event_id, project, dst, owner_session)
     await notify_spec_changed(conn, spec_id)
     return Transition(event_id, src, dst)
 
@@ -119,11 +119,13 @@ async def _queue_unblocked(
     spec_id: int,
     event_id: int,
     project: str,
+    dst: str,
     owner_session: str | None,
 ) -> None:
-    """Queue the start of a spec unblocked back to approved, keyed by the `spec_unblocked` event.
-    Trigger `unblock` (resume) when a start of the spec was already handled, else `approval`: the
-    spec was approved while blocked and nobody ever took it into implementation."""
+    """Queue the start of a spec unblocked back to approved or in_progress, keyed by the
+    `spec_unblocked` event. Trigger `unblock` (resume) when the spec is in_progress or a start of
+    it was already handled, else `approval`: the spec was approved while blocked and nobody ever
+    took it into implementation."""
     from agents_taskboard.db.spec_starts import insert_start
 
     cur = await conn.execute(
@@ -136,6 +138,6 @@ async def _queue_unblocked(
         spec_id,
         event_id,
         project,
-        trigger="unblock" if started else "approval",
+        trigger="unblock" if started or dst == "in_progress" else "approval",
         owner_session=owner_session,
     )

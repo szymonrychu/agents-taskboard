@@ -531,25 +531,33 @@ async def test_notifier_loop_starts_a_queued_spec(pool, conn, fake, client, pres
     assert len(created(fake)) == 1
 
 
-async def test_unapproved_spec_row_is_removed_not_started(
-    pool, conn, fake, client, presets, preset
+@pytest.mark.parametrize(
+    ("spec_status", "reason"),
+    [("review", "spec_not_approved"), ("in_progress", "spec_in_progress")],
+)
+async def test_invalid_spec_approval_row_is_removed_not_started(
+    pool, conn, fake, client, presets, preset, spec_status, reason
 ):
     spec_id, a, _ = await queued(pool, "a", preset)
     _, b, _ = await queued(pool, "b2", preset)
     await configure(pool, "a", 5, 90)
-    conn.execute("UPDATE specs SET status = 'review' WHERE id = %s", (spec_id,))
+    conn.execute("UPDATE specs SET status = %s WHERE id = %s", (spec_status, spec_id))
     assert await run(pool, client, presets) is True
-    assert row(conn, a) == ("removed", None, None, None, "spec_not_approved")
+    assert row(conn, a) == ("removed", None, None, None, reason)
     assert not created(fake)
     assert events(conn, spec_id, "implementation_trigger_removed") == [
-        {"start_id": a, "reason": "spec_not_approved"}
+        {"start_id": a, "reason": reason}
     ]
     assert row(conn, b)[0] == "queued"
 
 
-async def test_answer_start_resumes_with_project_default_preset(pool, conn, fake, client, presets):
+@pytest.mark.parametrize("spec_status", ["approved", "in_progress"])
+async def test_answer_start_resumes_with_project_default_preset(
+    pool, conn, fake, client, presets, spec_status
+):
     default = str(fake.add_preset("dflt", is_default=True, project="a").id)
     spec_id, a, gate_id = await queued(pool, "a", None, gate=True, trigger="unblock")
+    conn.execute("UPDATE specs SET status = %s WHERE id = %s", (spec_status, spec_id))
     await configure(pool, "a", 2, 90)
     assert await run(pool, client, presets) is True
     (session,) = created(fake)

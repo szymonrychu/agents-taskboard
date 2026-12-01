@@ -65,6 +65,7 @@ def test_applies_twice_idempotent(empty_db_url):
         "0008_approvals.sql",
         "0009_spec_blocked.sql",
         "0010_unblock_review.sql",
+        "0011_spec_in_progress.sql",
     ]
     assert run_migrations(empty_db_url, PACKAGE) == []
     with psycopg.connect(empty_db_url) as conn:
@@ -248,6 +249,7 @@ def test_migration_backfills_default(empty_db_url):
         "0008_approvals.sql",
         "0009_spec_blocked.sql",
         "0010_unblock_review.sql",
+        "0011_spec_in_progress.sql",
     ]
     with psycopg.connect(empty_db_url) as conn:
         assert conn.execute("SELECT project FROM tasks").fetchall() == [("default",)]
@@ -318,6 +320,7 @@ def test_legacy_withdrawn_row_survives_check(empty_db_url):
         "0008_approvals.sql",
         "0009_spec_blocked.sql",
         "0010_unblock_review.sql",
+        "0011_spec_in_progress.sql",
     ]
     with psycopg.connect(empty_db_url) as conn:
         row = conn.execute(
@@ -729,3 +732,29 @@ def test_unblock_review_restores_specs_blocked_without_open_decisions(conn):
         (deleted, "blocked", "review"),
     ]
     assert conn.execute("SELECT count(*) FROM spec_starts").fetchone() == (0,)
+
+
+def test_spec_in_progress_backfills_specs_with_claimed_steps(conn):
+    """0011 moves an approved spec (also under a block) with a claimed or done step to
+    in_progress and leaves the rest; it queues no start and is safe to run twice."""
+    migration = (resources.files(PACKAGE) / "migrations" / "0011_spec_in_progress.sql").read_text()
+    claimed = add_spec(conn, name="a", status="approved")
+    unclaimed = add_spec(conn, name="b", status="approved")
+    blocked = add_spec(conn, name="c", status="blocked", previous_status="approved")
+    review = add_spec(conn, name="d", status="review")
+    add_task(conn, spec_id=claimed, step=1, status="in_progress")
+    add_task(conn, spec_id=unclaimed, step=1, status="open")
+    add_task(conn, spec_id=unclaimed, status="done")
+    add_task(conn, spec_id=blocked, step=1, status="done")
+    add_task(conn, spec_id=review, step=1, status="done")
+    conn.execute(migration)
+    conn.execute(migration)
+    rows = conn.execute("SELECT id, status, previous_status FROM specs ORDER BY id").fetchall()
+    assert rows == [
+        (claimed, "in_progress", None),
+        (unclaimed, "approved", None),
+        (blocked, "blocked", "in_progress"),
+        (review, "review", None),
+    ]
+    assert conn.execute("SELECT count(*) FROM spec_starts").fetchone() == (0,)
+    assert conn.execute("SELECT count(*) FROM events WHERE spec_id IS NOT NULL").fetchone() == (0,)

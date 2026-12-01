@@ -200,18 +200,24 @@ async def test_no_trigger_event_when_nudge_not_recorded(pool, conn, fake, client
     assert not events(conn, spec_id, "implementation_triggered")
 
 
-async def test_unapproved_spec_new_row_is_removed(pool, conn, fake, client):
+@pytest.mark.parametrize(
+    ("spec_status", "reason"),
+    [("review", "spec_not_approved"), ("in_progress", "spec_in_progress")],
+)
+async def test_invalid_spec_new_approval_row_is_removed(
+    pool, conn, fake, client, spec_status, reason
+):
     owner = add_session(fake)
     spec_id, start_id = await new_start(pool, "a", owner)
-    conn.execute("UPDATE specs SET status = 'review' WHERE id = %s", (spec_id,))
+    conn.execute("UPDATE specs SET status = %s WHERE id = %s", (spec_status, spec_id))
     assert await run(pool, client) is True
     status = conn.execute(
         "SELECT status, error, position FROM spec_starts WHERE id = %s", (start_id,)
     ).fetchone()
-    assert status == ("removed", "spec_not_approved", None)
+    assert status == ("removed", reason, None)
     assert not fake.messages
     assert events(conn, spec_id, "implementation_trigger_removed") == [
-        {"start_id": start_id, "reason": "spec_not_approved"}
+        {"start_id": start_id, "reason": reason}
     ]
 
 
@@ -221,11 +227,13 @@ def test_resume_text_is_fixed_template():
     )
 
 
-async def test_answer_start_nudges_live_asker_to_continue(pool, conn, fake, client):
+@pytest.mark.parametrize("spec_status", ["approved", "in_progress"])
+async def test_answer_start_nudges_live_asker_to_continue(pool, conn, fake, client, spec_status):
     asker = add_session(fake)
     spec_id, start_id = await new_start(
         pool, "a", str(uuid.uuid4()), trigger="unblock", asker=asker
     )
+    conn.execute("UPDATE specs SET status = %s WHERE id = %s", (spec_status, spec_id))
     assert await run(pool, client) is True
     (msg,) = fake.messages.values()
     assert msg["session_id"] == asker

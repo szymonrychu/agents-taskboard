@@ -160,9 +160,11 @@ async def move_spec_starts(conn: psycopg.AsyncConnection, spec_id: int, old: str
     await _renumber(conn, old)
 
 
-async def drop_unapproved(conn: psycopg.AsyncConnection, start_id: int, from_status: str) -> bool:
-    """Take a row of a spec that is no longer approved out for good (`removed`, status-guarded,
-    position cleared)."""
+async def drop_invalid(
+    conn: psycopg.AsyncConnection, start_id: int, from_status: str, reason: str
+) -> bool:
+    """Take a row its spec no longer allows out for good (`removed` with error `reason`,
+    status-guarded, position cleared)."""
     if from_status == "queued":
         project = await _project_of(conn, start_id)
         if project is None:
@@ -170,9 +172,9 @@ async def drop_unapproved(conn: psycopg.AsyncConnection, start_id: int, from_sta
         await lock_queue(conn, project)
     cur = await conn.execute(
         "UPDATE spec_starts SET status = 'removed', position = NULL, hold_reason = NULL,"
-        " error = 'spec_not_approved', finished_at = now(), updated_at = now()"
+        " error = %s, finished_at = now(), updated_at = now()"
         " WHERE id = %s AND status = %s",
-        (start_id, from_status),
+        (reason, start_id, from_status),
     )
     if cur.rowcount != 1:
         return False
