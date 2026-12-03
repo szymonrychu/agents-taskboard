@@ -158,3 +158,33 @@ async def test_claim_skips_a_locked_row(service_client, pool, conn):
     async with pool.connection() as a, pool.connection() as b, a.transaction():
         assert await claim_hook_event(a) is not None
         assert await claim_hook_event(b) is None
+
+
+def updated(conn) -> int:
+    sql = "SELECT count(*) FROM hook_events WHERE kind = 'spec_updated'"
+    return conn.execute(sql).fetchone()[0]
+
+
+async def test_one_edit_enqueues_one_spec_updated(service_client, web_client, conn):
+    key = await make_spec(service_client)
+    r = await web_client.patch(
+        f"{SPECS}/{key}", json={"version": 1, "title": "n", "status": "review"}
+    )
+    assert r.status_code == 200, r.text
+    assert updated(conn) == 1
+    r = await web_client.put(
+        f"{SPECS}/{key}/docs/plan.md", json={"body": "edit", "base_version": 1}
+    )
+    assert r.status_code == 201, r.text
+    assert updated(conn) == 2
+    r = await web_client.patch(f"{SPECS}/{key}", json={"version": 2, "status": "approved"})
+    assert r.status_code == 200, r.text
+    assert updated(conn) == 3
+
+
+async def test_chat_answered_ask_enqueues_decision_answered(service_client, conn):
+    task = await create(service_client)
+    r = await ask(service_client, task["key"], answered={"answer": "yes", "answer_ref": "m1"})
+    assert r.status_code == 201, r.text
+    (got,) = [e for e in events(conn) if e[0] == "decision_answered"]
+    assert (got[2], got[3], got[4]) == (task["spec"], task["key"], "user")

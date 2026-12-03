@@ -167,6 +167,7 @@ async def ask_decision(
                 await append_event(
                     conn, task_id, USER, "decision_answered", {"decision_id": decision_id}
                 )
+                await _enqueue_answered(conn, task_id)
             await notify_changed(conn, task_id)
             if spec_id is not None:
                 await sync_blocked(conn, actor, spec_id)
