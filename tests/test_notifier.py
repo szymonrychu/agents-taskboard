@@ -447,3 +447,24 @@ async def test_notifier_loop_survives_failed_expiry_sweep(
     await run_until(fast, pool, client, lambda: statuses(conn) == ["sent"])
     assert calls >= 2
     assert "expiry sweep failed" in caplog.text
+
+
+async def test_scan_backoff_keeps_label_result_when_external_scan_fails(fast, pool, monkeypatch):
+    """The label scan found an event, the external scan raised: the pass is not idle (the
+    label result is returned, so the loop re-runs at once) and the scanning backs off."""
+    from agents_common.orchestrator import OrchestratorUnavailable
+
+    from agents_taskboard import notifier
+
+    async def found(conn, lookup):
+        return True
+
+    async def boom(conn, lookup):
+        raise OrchestratorUnavailable("down")
+
+    monkeypatch.setattr(notifier, "scan_label_events", found)
+    monkeypatch.setattr(notifier, "scan_external_events", boom)
+    backoff = notifier._ScanBackoff(fast)
+    assert await backoff.scan(pool, None, 100.0) is True
+    assert backoff.remaining(100.0) > 0
+    assert await backoff.scan(pool, None, 100.0) is None

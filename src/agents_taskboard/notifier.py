@@ -331,9 +331,11 @@ class _ScanBackoff:
         return self._resume - now
 
     async def scan(self, pool: AsyncConnectionPool, lookup: SessionLookup, now: float):
-        """The scan result (None when paused or failed)."""
+        """The scan result (None when paused; the label result alone when the external scan
+        failed, None when the label scan failed)."""
         if now < self._resume:
             return None
+        scanned = None
         try:
             async with pool.connection() as conn:
                 scanned = await scan_label_events(conn, lookup)
@@ -344,7 +346,7 @@ class _ScanBackoff:
             self._failures = min(self._failures + 1, 30)
             self._resume = now + delay
             log.warning("label scan failed, retrying in %.1fs: %s", delay, exc)
-            return None
+            return scanned
         self._failures = 0
         return scanned or external
 
@@ -402,9 +404,9 @@ def _defaults(
     """Fill the collaborators the caller did not inject."""
     token = settings.orchestrator_token.get_secret_value()
     return (
-        lookup or SessionLookup(settings.orchestrator_url, token),
-        hooks or HookEventSender(settings.orchestrator_url, token),
-        presets or PresetLookup(client),
+        SessionLookup(settings.orchestrator_url, token) if lookup is None else lookup,
+        HookEventSender(settings.orchestrator_url, token) if hooks is None else hooks,
+        PresetLookup(client) if presets is None else presets,
     )
 
 
