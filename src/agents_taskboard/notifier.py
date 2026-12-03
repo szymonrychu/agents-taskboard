@@ -1,4 +1,5 @@
-"""The notifier: sends each pending notice to its session as a content-free chat message, except
+"""The notifier: pushes each pending hook event to the orchestrator route (404: dropped), and
+sends each pending notice to its session as a content-free chat message, except
 an approval notice, which carries the verdict and the user's note. Each loop pass first expires
 due approvals.
 
@@ -34,6 +35,11 @@ from agents_taskboard.db.events import (
     claim_external_events,
     claim_label_event,
     mark_scanned,
+)
+from agents_taskboard.db.hook_events import (
+    claim_hook_event,
+    mark_hook_event_sent,
+    schedule_hook_event_retry,
 )
 from agents_taskboard.db.notices import (
     claim_notice,
@@ -139,6 +145,70 @@ class SessionLookup:
             raise OrchestratorUnavailable(f"GET {path}: malformed response: {exc!r}") from exc
 
 
+class HookEventSender:
+    """Pushes hook events to the orchestrator: `POST /internal/v1/hook-events` with the service
+    token (same base URL as the session messages). agents-common's client has no such call."""
+
+    PATH = "/internal/v1/hook-events"
+
+    def __init__(
+        self,
+        base_url: str,
+        token: str,
+        timeout: float = 15,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ):
+        self._http = httpx.AsyncClient(
+            base_url=base_url.rstrip("/"),
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=timeout,
+            transport=transport,
+        )
+
+    async def aclose(self) -> None:
+        await self._http.aclose()
+
+    async def send(self, body: dict[str, str | None]) -> bool:
+        """True: delivered. False: the route is not deployed (404), a permanent drop.
+        OrchestratorUnavailable on a connection error or any other status, so the caller
+        retries."""
+        try:
+            resp = await self._http.post(self.PATH, json=body)
+        except httpx.HTTPError as exc:
+            raise OrchestratorUnavailable(f"POST {self.PATH}: {exc!r}") from exc
+        if resp.status_code == 404:
+            return False
+        if resp.status_code != 200:
+            raise OrchestratorUnavailable(f"POST {self.PATH}: HTTP {resp.status_code}")
+        return True
+
+
+async def send_next_hook_event(
+    pool: AsyncConnectionPool, sender: HookEventSender, backoff_base: float, backoff_max: float
+) -> bool | None:
+    """Push one due pending hook event. None: nothing due; True: ended (delivered, or dropped
+    because the route answered 404); False: the send failed, the row stays pending on its own
+    retry schedule."""
+    async with pool.connection() as conn:
+        event = await claim_hook_event(conn)
+        if event is None:
+            return None
+        try:
+            delivered = await sender.send(event.body())
+        except OrchestratorUnavailable as exc:
+            log.warning("hook event %s send failed, will retry: %s", event.id, exc)
+            failed = event.id
+        else:
+            failed = None
+            if not delivered:
+                log.info("hook event %s dropped: route %s not deployed", event.id, sender.PATH)
+            await mark_hook_event_sent(conn, event.id)
+            return True
+    async with pool.connection() as conn:
+        await schedule_hook_event_retry(conn, failed, backoff_base, backoff_max)
+    return False
+
+
 async def scan_label_events(conn: psycopg.AsyncConnection, lookup: SessionLookup) -> bool | None:
     """Scan one unscanned `label_added` event: queue a label notice for every live session
     sharing an added label in the task's project (plus superleaders), except the session that
@@ -238,7 +308,7 @@ async def _sleep(seconds: float, wake: asyncio.Event, stop: asyncio.Event) -> No
             w.cancel()
 
 
-async def run_notifier(  # noqa: C901, PLR0915
+async def run_notifier(  # noqa: C901, PLR0912, PLR0915
     settings: Settings,
     pool: AsyncConnectionPool,
     client: OrchestratorClient,
@@ -246,6 +316,7 @@ async def run_notifier(  # noqa: C901, PLR0915
     lookup: SessionLookup | None = None,
     usage: UsageSource | None = None,
     presets: PresetLookup | None = None,
+    hooks: HookEventSender | None = None,
 ) -> None:
     """Expire due approvals, then scan label events, then drain due notices, then handle new spec
     starts, then run the spec start queues (`usage` None: the gate reads usage_unknown and nothing
@@ -255,6 +326,11 @@ async def run_notifier(  # noqa: C901, PLR0915
     unscanned and pauses only the scanning (same backoff), never the sending. Runs until `stop` is
     set."""
     own = lookup is None
+    own_hooks = hooks is None
+    if hooks is None:
+        hooks = HookEventSender(
+            settings.orchestrator_url, settings.orchestrator_token.get_secret_value()
+        )
     if presets is None:
         presets = PresetLookup(client)
     if lookup is None:
@@ -303,6 +379,12 @@ async def run_notifier(  # noqa: C901, PLR0915
                 settings.notifier_poll_seconds,
                 settings.notifier_backoff_max_seconds,
             )
+            hooked = await send_next_hook_event(
+                pool,
+                hooks,
+                settings.notifier_poll_seconds,
+                settings.notifier_backoff_max_seconds,
+            )
             started = await handle_new(
                 pool,
                 client,
@@ -319,7 +401,7 @@ async def run_notifier(  # noqa: C901, PLR0915
                 settings.notifier_poll_seconds,
                 settings.notifier_backoff_max_seconds,
             )
-            idle = result is None and scanned is None and started is None
+            idle = result is None and hooked is None and scanned is None and started is None
             if idle and not queued and not expired:
                 wait = settings.notifier_poll_seconds
                 if scan_resume > loop.time():
@@ -328,6 +410,8 @@ async def run_notifier(  # noqa: C901, PLR0915
     finally:
         if own:
             await lookup.aclose()
+        if own_hooks:
+            await hooks.aclose()
         for listener in listeners:
             listener.cancel()
         for listener in listeners:

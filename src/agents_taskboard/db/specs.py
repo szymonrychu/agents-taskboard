@@ -26,6 +26,7 @@ from agents_taskboard.db.events import (
     notify_changed,
     notify_spec_changed,
 )
+from agents_taskboard.db.hook_events import enqueue_hook_event
 from agents_taskboard.db.notices import enqueue_spec_notice
 from agents_taskboard.db.scope import scoped
 
@@ -347,6 +348,7 @@ async def create_spec(  # noqa: C901
                 None,
             )
         await append_spec_event(conn, spec_id, actor, "spec_created", {"paths": paths})
+        await enqueue_hook_event(conn, "spec_created", project, actor.kind, spec=spec_key(spec_id))
         await notify_spec_changed(conn, spec_id)
         spec = await get_spec(conn, Actor(kind=actor.kind), spec_id)
         assert spec is not None
@@ -453,6 +455,9 @@ async def write_version_locked(
     if returned:
         detail["status"] = {"from": "approved", "to": "review"}
     await append_spec_event(conn, spec_id, actor, kind, detail)
+    await enqueue_hook_event(
+        conn, "spec_updated", spec["project"], actor.kind, spec=spec_key(spec_id)
+    )
     await _notify_owner(conn, actor, spec)
     await notify_spec_changed(conn, spec_id)
     return version, True
@@ -682,6 +687,9 @@ async def record_spec_update(
     if approved:
         detail["versions"] = {d["path"]: d["version"] for d in await list_documents(conn, spec_id)}
     event_id = await append_spec_event(conn, spec_id, actor, "spec_updated", detail)
+    await enqueue_hook_event(
+        conn, "spec_updated", after["project"], actor.kind, spec=spec_key(spec_id)
+    )
     if approved and await _stored_status(conn, spec_id) == "approved":
         owner = await spec_owner(
             conn, spec_id, after["assignee_session"], after["created_by_session"]

@@ -20,9 +20,10 @@ from psycopg.types.json import Jsonb
 from agents_taskboard.api.actors import Actor
 from agents_taskboard.db.blocked import lock_task_spec, sync_blocked
 from agents_taskboard.db.events import append_event, notify_changed
+from agents_taskboard.db.hook_events import enqueue_hook_event
 from agents_taskboard.db.notices import enqueue_approval_notice, enqueue_decision_notice
 from agents_taskboard.db.scope import scoped
-from agents_taskboard.db.specs import NotFound, approve_on_last_answer, lock_spec
+from agents_taskboard.db.specs import NotFound, approve_on_last_answer, lock_spec, spec_key
 from agents_taskboard.db.tasks import BadCursor, task_key, task_url, touch_task
 
 USER = Actor(kind="user")
@@ -264,9 +265,24 @@ async def answer_decision(
         else:
             await enqueue_decision_notice(conn, task_id, asking_session)
         await notify_changed(conn, task_id)
+        await _enqueue_answered(conn, task_id)
         if locked is not None:
             await _after_answer(conn, locked, task_id, decision_id, kind, asking_session)
         return await get_decision(conn, USER, decision_id)
+
+
+async def _enqueue_answered(conn: psycopg.AsyncConnection, task_id: int) -> None:
+    """Queue the `decision_answered` hook event for the task (and its spec, when linked)."""
+    cur = await conn.execute("SELECT project, spec_id FROM tasks WHERE id = %s", (task_id,))
+    project, spec_id = await cur.fetchone()
+    await enqueue_hook_event(
+        conn,
+        "decision_answered",
+        project,
+        "user",
+        spec=None if spec_id is None else spec_key(spec_id),
+        task=task_key(task_id),
+    )
 
 
 async def _after_answer(
