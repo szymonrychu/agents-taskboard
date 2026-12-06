@@ -224,6 +224,15 @@ async def spec_owner(
     return row[0] if row else None
 
 
+async def clear_assignee(conn: psycopg.AsyncConnection, spec_id: int, owner: str) -> None:
+    """Clear the spec assignee when it still names `owner` (a session that ended)."""
+    await conn.execute(
+        "UPDATE specs SET assignee_session = NULL, assignee_slug = NULL"
+        " WHERE id = %s AND assignee_session = %s",
+        (spec_id, owner),
+    )
+
+
 async def lock_spec(conn: psycopg.AsyncConnection, actor: Actor, spec_id: int) -> dict[str, Any]:
     """Row-lock the live spec within the actor's scope; NotFound otherwise."""
     scope, params = scoped(actor, "s.project")

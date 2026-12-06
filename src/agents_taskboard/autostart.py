@@ -31,7 +31,7 @@ from agents_taskboard.db import spec_starts
 from agents_taskboard.db.events import append_spec_event, notify_spec_changed
 from agents_taskboard.db.project_settings import AutostartSettings, settings_for
 from agents_taskboard.db.spec_starts import SpecStart, SpecStartStore
-from agents_taskboard.db.specs import spec_key, spec_owner
+from agents_taskboard.db.specs import clear_assignee, spec_key, spec_owner
 from agents_taskboard.db.steps import gate_task_id
 from agents_taskboard.db.tasks import add_comment
 from agents_taskboard.presets import PresetLookup
@@ -387,6 +387,26 @@ async def _serve_project(  # noqa: C901, PLR0911
     return await _dispatch_start(pool, client, started, backoff_base, backoff_max)
 
 
+async def _requeue_orphaned(
+    pool: AsyncConnectionPool, nudged: list[tuple[int, int, str, str]], alive: set[str]
+) -> bool:
+    """Queue again the nudged starts whose owner session ended while the spec is still approved
+    (S-251): the owner closed without implementing, so nobody works on it."""
+    moved = False
+    for start_id, spec_id, project, owner in nudged:
+        if owner in alive:
+            continue
+        async with pool.connection() as conn:
+            if not await spec_starts.requeue_nudged(conn, start_id, spec_id, project):
+                continue
+            await clear_assignee(conn, spec_id, owner)
+            detail = {"start_id": start_id, "project": project, "reason": "owner_ended"}
+            await append_spec_event(conn, spec_id, AUTOSTART_ACTOR, "implementation_queued", detail)
+            await notify_spec_changed(conn, spec_id)
+        moved = True
+    return moved
+
+
 async def run_queues(
     pool: AsyncConnectionPool,
     client: OrchestratorClient,
@@ -402,7 +422,8 @@ async def run_queues(
     changed = await resume_in_progress(pool, client, backoff_base, backoff_max)
     async with pool.connection() as conn:
         projects = await spec_starts.queued_projects(conn)
-    if not projects:
+        nudged = await spec_starts.nudged_of_approved(conn)
+    if not projects and not nudged:
         return changed
     try:
         sessions = await client.list_sessions()
@@ -414,6 +435,11 @@ async def run_queues(
                 if head is not None:
                     await spec_starts.set_hold(conn, head.id, "orchestrator_unavailable")
         return changed
+    alive = {str(s.id) for s in sessions if s.desired == "active"}
+    if await _requeue_orphaned(pool, nudged, alive):
+        changed = True
+        async with pool.connection() as conn:
+            projects = await spec_starts.queued_projects(conn)
     active = Counter(s.project for s in sessions if s.desired == "active" and not s.is_superleader)
     reading = None if usage is None else await usage.current()
     async with pool.connection() as conn:
