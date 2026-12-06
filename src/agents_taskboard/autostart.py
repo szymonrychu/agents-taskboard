@@ -1,10 +1,10 @@
 """Spec autostart (S-51): what the notifier does with spec starts.
 
-`handle_new`: a live owner session is nudged with a fixed message (never gated by limits or
-usage, Q10); with no owner, or an owner that is gone or being deleted, the start joins its
-project's queue. `run_queues`: the head of each project's queue starts an implementation session
-when the project is configured, under its active-session limit and its usage ceiling (Q11-Q14);
-queued rows never expire (Q9).
+`handle_new`: a live owner session gets the spec attached, the orchestrator sends the text (never
+gated by limits or usage, Q10); with no owner, or an owner that is gone or being deleted, the
+start joins its project's queue. `run_queues`: the head of each project's queue starts an
+implementation session when the project is configured, under its active-session limit and its
+usage ceiling (Q11-Q14); queued rows never expire (Q9).
 """
 
 from __future__ import annotations
@@ -22,15 +22,7 @@ from agents_common.orchestrator import (
     OrchestratorUnavailable,
     UsageQuotaRefused,
 )
-from agents_common.runs import (
-    RunId,
-    RunRef,
-    RunStatus,
-    deliver,
-    dispatch,
-    marker,
-    running_session,
-)
+from agents_common.runs import running_session
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
@@ -41,33 +33,14 @@ from agents_taskboard.db.project_settings import AutostartSettings, settings_for
 from agents_taskboard.db.spec_starts import SpecStart, SpecStartStore
 from agents_taskboard.db.specs import spec_key, spec_owner
 from agents_taskboard.db.steps import gate_task_id
-from agents_taskboard.db.tasks import add_comment, task_key
+from agents_taskboard.db.tasks import add_comment
 from agents_taskboard.presets import PresetLookup
 from agents_taskboard.usage import UsageReading, usage_gate
 
 log = logging.getLogger(__name__)
 
 AUTOSTART_ACTOR = Actor(kind="agent", slug="taskboard-autostart")
-MARKER_KIND = "taskboard-spec-start"
-
-
-def nudge_text(spec_key: str, public_url: str) -> str:
-    """The whole nudge: a spec key and a link, never any spec content."""
-    return (
-        f"Spec {spec_key} approved - take it into implementation now: {public_url}/specs/{spec_key}"
-    )
-
-
-def resume_text(spec_key: str, public_url: str) -> str:
-    """The nudge of a live spec session after the last answer (S-140 Q10): a key and a link."""
-    return (
-        f"All decisions on {spec_key} answered - continue implementation:"
-        f" {public_url}/specs/{spec_key}"
-    )
-
-
-def spec_url(public_url: str, key: str) -> str:
-    return f"{public_url.rstrip('/')}/specs/{key}"
+SPEC_TRIGGER = {"approval": "approved", "unblock": "unblocked"}
 
 
 def start_slug(spec_id: int, ordinal: int) -> str:
@@ -75,50 +48,10 @@ def start_slug(spec_id: int, ordinal: int) -> str:
     return f"spec-s-{spec_id}-impl-{ordinal}"
 
 
-def start_prompt(
-    spec_key: str, spec_url: str, gate_task_key: str | None, trigger: str = "approval"
-) -> str:
-    """The whole start prompt: keys, a link and fixed workflow text, never any spec content. An
-    `unblock` start resumes an implementation that waited on decisions."""
-    if trigger == "unblock":
-        return (
-            f"All decisions on spec {spec_key} were answered and nobody is implementing it:"
-            f" {spec_url}. Gate task: {gate_task_key or 'none'}. Resume its implementation in the"
-            " workbench superpowers flow without asking again: claim the gate task, pull the spec"
-            " and its plan, read the answers, continue from the first unfinished step with"
-            " superpowers:subagent-driven-development, reviews, release and deploy, the final"
-            " review with retro.md, archive the spec, close the task, then self-close."
-        )
-    return (
-        f"Spec {spec_key} was approved and is yours to implement: {spec_url}."
-        f" Gate task: {gate_task_key or 'none'}. Follow the workbench superpowers flow without"
-        " asking again: claim the gate task, pull the spec, run superpowers:writing-plans from the"
-        " approved spec (plan header and steps on the spec), then"
-        " superpowers:subagent-driven-development with reviews, release and deploy, the final"
-        " review with retro.md, archive the spec, close the task, then self-close."
-    )
-
-
 class UsageSource(Protocol):
     """What the gate reads: `UsageClient` (None when agents-usage has no usable answer)."""
 
     async def current(self) -> UsageReading | None: ...
-
-
-class _MessageStore:
-    """A RunStore that only remembers the posted message id; the caller writes the row."""
-
-    def __init__(self) -> None:
-        self.message_id: str | None = None
-
-    async def set_session(self, run_id: RunId, session_id: str) -> None:
-        pass
-
-    async def set_message(self, run_id: RunId, message_id: str) -> None:
-        self.message_id = message_id
-
-    async def finish(self, run_id: RunId, status: RunStatus, reason: str | None) -> bool:
-        return True
 
 
 async def _candidates(conn, start: SpecStart, spec: dict) -> list[str]:
@@ -162,10 +95,24 @@ async def live_spec_session(
     return None
 
 
+async def _attach(client: OrchestratorClient, session_id: str, start: SpecStart) -> int | None:
+    """Attach the spec to the live session (the orchestrator queues the approved or unblocked
+    text); None when the session is gone or being deleted, so the start joins the queue."""
+    try:
+        return await client.attach_spec(
+            session_id, spec_key(start.spec_id), SPEC_TRIGGER[start.trigger]
+        )
+    except NotFound:
+        return None
+    except OrchestratorError as exc:
+        if exc.code == "session_deleting":
+            return None
+        raise
+
+
 async def handle_new(
     pool: AsyncConnectionPool,
     client: OrchestratorClient,
-    public_url: str,
     backoff_base: float,
     backoff_max: float,
 ) -> bool | None:
@@ -201,35 +148,47 @@ async def handle_new(
             live = await live_spec_session(client, start.spec_id, candidates)
             if live is not None:
                 owner = live
-                store = _MessageStore()
-                run = RunRef(start.id, "", "", None, None, datetime.now(UTC))
-                write = resume_text if start.trigger == "unblock" else nudge_text
-                text = write(spec_key(start.spec_id), public_url.rstrip("/"))
-                nudged = await deliver(
-                    client, store, run, owner, text, marker(MARKER_KIND, start.id)
-                )
-        except (OrchestratorError, OrchestratorUnavailable) as exc:
+                nudged = await _attach(client, owner, start)
+        except OrchestratorError as exc:
+            if exc.status == 422:
+                await _fail_rejected(conn, start, exc)
+                return True
+            log.warning("spec start %s: nudge failed, will retry: %s", start.id, exc)
+            failed = start.id
+        except OrchestratorUnavailable as exc:
             log.warning("spec start %s: nudge failed, will retry: %s", start.id, exc)
             failed = start.id
         else:
-            if nudged is not None and nudged.message_id is not None:
-                if await spec_starts.mark_nudged(conn, start.id, owner, nudged.message_id):
-                    detail = {"start_id": start.id, "mode": "nudged", "session_id": owner}
-                    await append_spec_event(
-                        conn, start.spec_id, AUTOSTART_ACTOR, "implementation_triggered", detail
-                    )
-            else:
-                position = await spec_starts.enqueue(conn, start.id, start.owner_session or owner)
-                detail = {"start_id": start.id, "project": start.project, "position": position}
-                await append_spec_event(
-                    conn, start.spec_id, AUTOSTART_ACTOR, "implementation_queued", detail
-                )
-            await notify_spec_changed(conn, start.spec_id)
+            await _settle_new(conn, start, owner, nudged)
             return True
     # the claim transaction wrote nothing; count the failed attempt in a separate one
     async with pool.connection() as conn:
         await spec_starts.retry_later(conn, failed, "new", backoff_base, backoff_max)
     return False
+
+
+async def _settle_new(conn, start: SpecStart, owner: str | None, nudged: object) -> None:
+    """Record a `new` start as nudged (a live session took it) or queue it."""
+    if nudged is not None:
+        if await spec_starts.mark_nudged(conn, start.id, owner, str(nudged)):
+            detail = {"start_id": start.id, "mode": "nudged", "session_id": owner}
+            await append_spec_event(
+                conn, start.spec_id, AUTOSTART_ACTOR, "implementation_triggered", detail
+            )
+    else:
+        position = await spec_starts.enqueue(conn, start.id, start.owner_session or owner)
+        detail = {"start_id": start.id, "project": start.project, "position": position}
+        await append_spec_event(
+            conn, start.spec_id, AUTOSTART_ACTOR, "implementation_queued", detail
+        )
+    await notify_spec_changed(conn, start.spec_id)
+
+
+async def _fail_rejected(conn, start: SpecStart, exc: OrchestratorError) -> None:
+    """A 422 (unknown_spec / spec_project_mismatch) never succeeds on retry: fail the start."""
+    error = exc.code or "orchestrator_rejected"
+    if await spec_starts.mark_failed(conn, start.id, "new", error):
+        await _trigger_failed(conn, start, error)
 
 
 async def _trigger_failed(conn, start: SpecStart, error: str) -> None:
@@ -265,28 +224,27 @@ async def _dispatch_start(  # noqa: PLR0911
     pool: AsyncConnectionPool,
     client: OrchestratorClient,
     start: SpecStart,
-    public_url: str,
     backoff_base: float,
     backoff_max: float,
 ) -> bool:
-    """Create the in-progress start's session and post its prompt (each at most once). Returns
-    True: the row always leaves `in_progress` (handled, failed or back at the queue head), except
-    when a concurrent writer already moved it."""
+    """Create the in-progress start's session with its spec (the orchestrator makes it the
+    spec's assignee and queues the start text), at most once. Returns True: the row always leaves
+    `in_progress` (handled, failed or back at the queue head), except when a concurrent writer
+    already moved it."""
     assert start.slug is not None and start.preset_id is not None
-    key = spec_key(start.spec_id)
-    async with pool.connection() as conn:
-        gate = await gate_task_id(conn, start.spec_id)
-    gate_key = None if gate is None else task_key(gate)
-    prompt = start_prompt(key, spec_url(public_url, key), gate_key, start.trigger)
     store = SpecStartStore(pool)
-    run = RunRef(
-        start.id, start.slug, start.preset_id, start.session_id, start.message_id, start.updated_at
-    )
     now = datetime.now(UTC)
     try:
-        done = await dispatch(
-            client, store, run, prompt, marker(MARKER_KIND, start.id), project=start.project
-        )
+        if start.session_id is None:
+            session = await client.create_session(
+                start.preset_id,
+                start.slug,
+                project=start.project,
+                spec_key=spec_key(start.spec_id),
+                spec_trigger=SPEC_TRIGGER[start.trigger],
+            )
+            await store.set_session(start.id, str(session.id))
+            start = dataclasses.replace(start, session_id=str(session.id))
     except UsageQuotaRefused as exc:
         log.info("spec start %s: usage refused, held until %s", start.id, exc.retry_at(now))
         async with pool.connection() as conn:
@@ -296,11 +254,10 @@ async def _dispatch_start(  # noqa: PLR0911
             await notify_spec_changed(conn, start.spec_id)
         return moved
     except NotFound:
-        # dispatch finished the row failed (preset_not_found or session_not_found)
+        if not await store.finish(start.id, "failed", "preset_not_found"):
+            return False
         async with pool.connection() as conn:
-            cur = await conn.execute("SELECT error FROM spec_starts WHERE id = %s", (start.id,))
-            (error,) = await cur.fetchone() or ("not_found",)
-            await _trigger_failed(conn, start, error)
+            await _trigger_failed(conn, start, "preset_not_found")
         return True
     except OrchestratorError as exc:
         # a permanent 4xx (422 unknown project, 400, 403) never succeeds on retry and would block
@@ -327,7 +284,7 @@ async def _dispatch_start(  # noqa: PLR0911
             "start_id": start.id,
             "mode": "started",
             "slug": start.slug,
-            "session_id": done.session_id,
+            "session_id": start.session_id,
         }
         await append_spec_event(
             conn, start.spec_id, AUTOSTART_ACTOR, "implementation_triggered", detail
@@ -339,7 +296,6 @@ async def _dispatch_start(  # noqa: PLR0911
 async def resume_in_progress(
     pool: AsyncConnectionPool,
     client: OrchestratorClient,
-    public_url: str,
     backoff_base: float,
     backoff_max: float,
 ) -> bool:
@@ -349,7 +305,7 @@ async def resume_in_progress(
         rows = await spec_starts.in_progress(conn)
     changed = False
     for start in rows:
-        if await _dispatch_start(pool, client, start, public_url, backoff_base, backoff_max):
+        if await _dispatch_start(pool, client, start, backoff_base, backoff_max):
             changed = True
     return changed
 
@@ -379,7 +335,6 @@ async def _serve_project(  # noqa: C901, PLR0911
     settings: AutostartSettings,
     active: int,
     reading: UsageReading | None,
-    public_url: str,
     backoff_base: float,
     backoff_max: float,
 ) -> bool:
@@ -396,8 +351,7 @@ async def _serve_project(  # noqa: C901, PLR0911
         hold: str | None = None
         if not settings.on:
             hold = "autostart_off"
-        elif head.session_id is None and active >= settings.max_active_sessions:
-            # a requeued start whose session already exists holds its own slot
+        elif active >= settings.max_active_sessions:
             hold = "at_limit"
         else:
             gate = usage_gate(reading, settings.max_usage_pct)
@@ -430,7 +384,7 @@ async def _serve_project(  # noqa: C901, PLR0911
         if not await spec_starts.begin_start(conn, head.id, slug, preset):
             return False
     started = dataclasses.replace(current, status="in_progress", slug=slug, preset_id=preset)
-    return await _dispatch_start(pool, client, started, public_url, backoff_base, backoff_max)
+    return await _dispatch_start(pool, client, started, backoff_base, backoff_max)
 
 
 async def run_queues(
@@ -438,7 +392,6 @@ async def run_queues(
     client: OrchestratorClient,
     usage: UsageSource | None,
     presets: PresetLookup,
-    public_url: str,
     backoff_base: float,
     backoff_max: float,
 ) -> bool:
@@ -446,7 +399,7 @@ async def run_queues(
     per project (the next pass recounts the active sessions). True when any row changed
     status. Only one notifier runs (advisory singleton), so check-then-create is safe; a crash
     can overshoot a limit by one."""
-    changed = await resume_in_progress(pool, client, public_url, backoff_base, backoff_max)
+    changed = await resume_in_progress(pool, client, backoff_base, backoff_max)
     async with pool.connection() as conn:
         projects = await spec_starts.queued_projects(conn)
     if not projects:
@@ -474,7 +427,6 @@ async def run_queues(
             limits[project],
             active[project],
             reading,
-            public_url,
             backoff_base,
             backoff_max,
         ):
