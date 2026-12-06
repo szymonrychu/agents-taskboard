@@ -4,8 +4,8 @@ requires-python = ">=3.12"
 
 [[package]]
 name = "agents-common"
-version = "1.1.0"
-source = { git = "https://github.com/szymonrychu/agents-common?rev=v1.1.0#2fbc5e7b8c0fbf97d88d33746d83e0809baf5003" }
+version = "1.2.0"
+source = { git = "https://github.com/szymonrychu/agents-common?rev=v1.2.0#b0c2b8beb2629f4c7065c986b041de3d2a8e34de" }
 dependencies = [
     { name = "httpx" },
     { name = "jinja2" },
@@ -38,7 +38,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "agents-common", git = "https://github.com/szymonrychu/agents-common?rev=v1.1.0" },
+    { name = "agents-common", git = "https://github.com/szymonrychu/agents-common?rev=v1.2.0" },
     { name = "fastapi" },
     { name = "httpx" },
     { name = "psycopg", extras = ["binary", "pool"] },

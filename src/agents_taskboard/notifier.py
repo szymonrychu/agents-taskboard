@@ -404,7 +404,6 @@ async def _deliver(
     started = await handle_new(
         pool,
         client,
-        settings.public_base_url,
         settings.notifier_poll_seconds,
         settings.notifier_backoff_max_seconds,
     )
@@ -413,7 +412,6 @@ async def _deliver(
         client,
         usage,
         presets,
-        settings.public_base_url,
         settings.notifier_poll_seconds,
         settings.notifier_backoff_max_seconds,
     )
