@@ -101,7 +101,7 @@ async def test_notice_text_ignores_title_and_body(service_client, fast, pool, co
     assert "ignore" not in msg["text"] and "rm -rf" not in msg["text"]
 
 
-async def test_task_notice_counts_open_unexpired_questions_only(
+async def test_task_notice_counts_open_questions_only(
     service_client, fast, pool, conn, fake, client
 ):
     sid = add_session(fake)
@@ -116,17 +116,13 @@ async def test_task_notice_counts_open_unexpired_questions_only(
             headers=agent(sid),
         )
         assert r.status_code == 201, r.text
-    conn.execute(
-        "UPDATE decisions SET expires_at = now() - interval '1 second' WHERE id = %s",
-        (r.json()["id"],),
-    )
     r = await service_client.post(
         f"{TASKS}/{key}/approvals", json={"title": "ship?"}, headers=agent(sid)
     )
     assert r.status_code == 201, r.text
     await run_until(fast, pool, client, lambda: statuses(conn) == ["sent"])
     (msg,) = fake.messages.values()
-    assert msg["text"] == f"Task {key} was updated (2 open questions): {PUBLIC}/tasks/{key}"
+    assert msg["text"] == f"Task {key} was updated (3 open questions): {PUBLIC}/tasks/{key}"
 
 
 async def test_sends_regular_lane_to_asking_session(service_client, fast, pool, conn, fake, client):

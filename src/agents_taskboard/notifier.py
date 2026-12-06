@@ -80,15 +80,18 @@ def spec_notice_text(key: str, public_url: str, open_count: int) -> str:
     return f"Spec {key} was updated ({open_questions_text(open_count)}): {url}"
 
 
-_OPEN_QUESTIONS_SQL = (
-    "SELECT count(*) FROM decisions d {join} WHERE {owner} = %s AND d.status = 'open'"
-    " AND d.kind = 'question' AND (d.expires_at IS NULL OR d.expires_at > now())"
+_TASK_OPEN_QUESTIONS_SQL = (
+    "SELECT count(*) FROM decisions WHERE task_id = %s AND status = 'open' AND kind = 'question'"
+)
+_SPEC_OPEN_QUESTIONS_SQL = (
+    "SELECT count(*) FROM decisions d JOIN tasks t ON t.id = d.task_id"
+    " WHERE t.spec_id = %s AND d.status = 'open' AND d.kind = 'question'"
 )
 
 
-async def _open_questions(conn: psycopg.AsyncConnection, join: str, owner: str, id_: int) -> int:
+async def count_open_questions(conn: psycopg.AsyncConnection, sql: str, id_: int) -> int:
     async with conn.cursor() as cur:
-        await cur.execute(_OPEN_QUESTIONS_SQL.format(join=join, owner=owner), (id_,))
+        await cur.execute(sql, (id_,))
         row = await cur.fetchone()
     return int(row[0]) if row else 0
 
@@ -295,13 +298,11 @@ async def send_next(
                 notice.decision_id, task_key(task_id), status, answer, note, public_url
             )
         elif notice.spec_id is not None:
-            count = await _open_questions(
-                conn, "JOIN tasks t ON t.id = d.task_id", "t.spec_id", notice.spec_id
-            )
+            count = await count_open_questions(conn, _SPEC_OPEN_QUESTIONS_SQL, notice.spec_id)
             text = spec_notice_text(spec_key(notice.spec_id), public_url, count)
         else:
             assert notice.task_id is not None
-            count = await _open_questions(conn, "", "d.task_id", notice.task_id)
+            count = await count_open_questions(conn, _TASK_OPEN_QUESTIONS_SQL, notice.task_id)
             text = notice_text(task_key(notice.task_id), public_url, count)
         failed = None
         try:
