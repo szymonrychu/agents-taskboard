@@ -461,7 +461,7 @@ async def run_queues(
                 if head is not None:
                     await spec_starts.set_hold(conn, head.id, "orchestrator_unavailable")
         return changed
-    active = Counter(s.project for s in sessions if s.desired == "active")
+    active = Counter(s.project for s in sessions if s.desired == "active" and not s.is_superleader)
     reading = None if usage is None else await usage.current()
     async with pool.connection() as conn:
         limits = await settings_for(conn, projects)
