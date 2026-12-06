@@ -28,7 +28,7 @@ from agents_common.runtime import advisory_singleton, run_service
 from psycopg_pool import AsyncConnectionPool
 
 from agents_taskboard.autostart import UsageSource, handle_new, run_queues
-from agents_taskboard.db.decisions import approval_outcome, expire_approvals
+from agents_taskboard.db.decisions import approval_outcome, approval_url, expire_approvals
 from agents_taskboard.db.events import (
     CHANNEL,
     SPEC_CHANNEL,
@@ -100,8 +100,8 @@ def approval_notice_text(
     decision_id: int, key: str, status: str, answer: Any, note: str | None, public_url: str
 ) -> str:
     """An approval's outcome: GO or NO-GO by the user with the user's note (whitespace collapsed,
-    cut to NOTE_CHARS), or EXPIRED, and a link to the task."""
-    url = task_url(public_url.rstrip("/"), key)
+    cut to NOTE_CHARS), or EXPIRED, and a link to the approval page."""
+    url = approval_url(public_url.rstrip("/"), decision_id)
     head = f"Approval D-{decision_id} ({key})"
     if status == "expired":
         return f"{head} EXPIRED - {url}"

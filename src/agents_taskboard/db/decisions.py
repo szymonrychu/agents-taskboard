@@ -47,6 +47,10 @@ _FROM = (
 )
 
 
+def approval_url(public_url: str, decision_id: int) -> str:
+    return f"{public_url}/approvals/{decision_id}"
+
+
 @dataclass(frozen=True)
 class Decision:
     id: int
@@ -79,7 +83,11 @@ class Decision:
         out["task_key"] = key
         target = out.pop("superseded_by_task_id")
         out["superseded_by_task_key"] = None if target is None else task_key(target)
-        out["url"] = task_url(public_url, key)
+        out["url"] = (
+            approval_url(public_url, self.id)
+            if self.kind == "approval"
+            else task_url(public_url, key)
+        )
         return out
 
 

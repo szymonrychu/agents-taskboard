@@ -41,6 +41,14 @@ async def test_ask_approval_replay_by_client_key_returns_same(service_client):
     assert first.json()["id"] == again.json()["id"]
 
 
+async def test_approval_url_points_at_approvals_page_question_keeps_task_page(service_client):
+    task = await create(service_client)
+    approval = (await ask_approval(service_client, task["key"])).json()
+    assert approval["url"] == f"https://tasks.example.test/approvals/{approval['id']}"
+    question = (await ask(service_client, task["key"])).json()
+    assert question["url"] == f"https://tasks.example.test/tasks/{task['key']}"
+
+
 async def test_ask_approval_expiry_bounds(service_client):
     key = (await create(service_client))["key"]
     assert (await ask_approval(service_client, key, expires_in_seconds=604800)).status_code == 201
