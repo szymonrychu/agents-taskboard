@@ -240,27 +240,22 @@ async def nudged_of_approved(conn: psycopg.AsyncConnection) -> list[tuple[int, i
 
 
 async def requeue_nudged(
-    conn: psycopg.AsyncConnection, start_id: int, spec_id: int, project: str, owner: str
+    conn: psycopg.AsyncConnection, start_id: int, spec_id: int, project: str
 ) -> bool:
-    """Put a nudged row back at the tail of its queue (status-guarded) and clear the spec
-    assignee when it still names the dead owner."""
+    """Put a nudged row back at the tail of its queue (status-guarded) while the spec is
+    still approved."""
     await lock_queue(conn, project)
     cur = await conn.execute(
         "UPDATE spec_starts SET status = 'queued', mode = NULL, message_id = NULL, error = NULL,"
         " hold_reason = NULL, finished_at = NULL, updated_at = now(),"
         " position = (SELECT coalesce(max(position), 0) + 1 FROM spec_starts"
         "             WHERE project = %s AND status = 'queued')"
-        " WHERE id = %s AND status = 'handled' AND mode = 'nudged'",
-        (project, start_id),
+        " WHERE id = %s AND status = 'handled' AND mode = 'nudged'"
+        " AND EXISTS (SELECT 1 FROM specs WHERE id = %s"
+        "             AND coalesce(previous_status, status) = 'approved')",
+        (project, start_id, spec_id),
     )
-    if cur.rowcount != 1:
-        return False
-    await conn.execute(
-        "UPDATE specs SET assignee_session = NULL, assignee_slug = NULL"
-        " WHERE id = %s AND assignee_session = %s",
-        (spec_id, owner),
-    )
-    return True
+    return cur.rowcount == 1
 
 
 async def retry_later(

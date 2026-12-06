@@ -31,7 +31,7 @@ from agents_taskboard.db import spec_starts
 from agents_taskboard.db.events import append_spec_event, notify_spec_changed
 from agents_taskboard.db.project_settings import AutostartSettings, settings_for
 from agents_taskboard.db.spec_starts import SpecStart, SpecStartStore
-from agents_taskboard.db.specs import spec_key, spec_owner
+from agents_taskboard.db.specs import clear_assignee, spec_key, spec_owner
 from agents_taskboard.db.steps import gate_task_id
 from agents_taskboard.db.tasks import add_comment
 from agents_taskboard.presets import PresetLookup
@@ -397,8 +397,9 @@ async def _requeue_orphaned(
         if owner in alive:
             continue
         async with pool.connection() as conn:
-            if not await spec_starts.requeue_nudged(conn, start_id, spec_id, project, owner):
+            if not await spec_starts.requeue_nudged(conn, start_id, spec_id, project):
                 continue
+            await clear_assignee(conn, spec_id, owner)
             detail = {"start_id": start_id, "project": project, "reason": "owner_ended"}
             await append_spec_event(conn, spec_id, AUTOSTART_ACTOR, "implementation_queued", detail)
             await notify_spec_changed(conn, spec_id)
