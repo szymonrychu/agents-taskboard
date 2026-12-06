@@ -4,6 +4,7 @@ route, so the relay answers 404 for it like for any unknown route. Delete and di
 listener for the user and a superleader (scope `*`)."""
 
 import re
+import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Annotated, Any
@@ -141,6 +142,9 @@ def build_spec_router(actor_dep: Callable[..., Actor], *, user_routes: bool) -> 
         label: Annotated[list[str] | None, Query()] = None,
         name: str | None = None,
         blocked: bool | None = None,
+        assignee_session: Annotated[
+            uuid.UUID | None, Query(description="Only specs this session is the assignee of.")
+        ] = None,
         limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = 50,
         cursor: str | None = None,
     ) -> dict[str, Any]:
@@ -158,6 +162,7 @@ def build_spec_router(actor_dep: Callable[..., Actor], *, user_routes: bool) -> 
                     labels=labels,
                     name=name,
                     blocked=blocked,
+                    assignee_session=str(assignee_session) if assignee_session else None,
                     limit=limit,
                     cursor=cursor,
                 )
