@@ -370,7 +370,7 @@ async def test_spec_notice_is_sent_with_spec_text(
 
 
 def test_approval_notice_text_templates():
-    url = f"{PUBLIC}/tasks/T-88"
+    url = f"{PUBLIC}/approvals/412"
     go = {"choice": 0, "label": "Go"}
     assert approval_notice_text(412, "T-88", "answered", go, "ship it", PUBLIC) == (
         f"Approval D-412 (T-88) GO by the user: ship it - {url}"
@@ -406,11 +406,10 @@ async def test_approval_notices_carry_verdict(
     await web_client.post(f"{TASKS}/{key}/decisions/{ids[1]}/answer", json={"choice": 1})
     await run_until(fast, pool, client, lambda: statuses(conn) == ["sent", "sent"])
     texts = sorted(m["text"] for m in fake.messages.values())
-    url = f"{PUBLIC}/tasks/{key}"
     assert texts == sorted(
         [
-            f"Approval D-{ids[0]} ({key}) GO by the user: ok - {url}",
-            f"Approval D-{ids[1]} ({key}) NO-GO by the user - {url}",
+            f"Approval D-{ids[0]} ({key}) GO by the user: ok - {PUBLIC}/approvals/{ids[0]}",
+            f"Approval D-{ids[1]} ({key}) NO-GO by the user - {PUBLIC}/approvals/{ids[1]}",
         ]
     )
 
@@ -448,7 +447,7 @@ async def test_notifier_loop_expires_and_sends(service_client, fast, pool, conn,
     )
     await run_until(fast, pool, client, lambda: statuses(conn) == ["sent"])
     assert [m["text"] for m in fake.messages.values()] == [
-        f"Approval D-{did} ({key}) EXPIRED - {PUBLIC}/tasks/{key}"
+        f"Approval D-{did} ({key}) EXPIRED - {PUBLIC}/approvals/{did}"
     ]
 
 
