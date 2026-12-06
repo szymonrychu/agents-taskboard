@@ -611,6 +611,7 @@ async def list_specs(
     labels: list[str] | None = None,
     name: str | None = None,
     blocked: bool | None = None,
+    assignee_session: str | None = None,
     limit: int = 50,
     cursor: str | None = None,
 ) -> tuple[list[dict[str, Any]], str | None]:
@@ -620,7 +621,12 @@ async def list_specs(
     scope, params = scoped(actor, "s.project")
     where = ["TRUE" + scope]
     args: list[Any] = [*params]
-    for column, value in (("s.project", project), ("s.status", status), ("s.name", name)):
+    for column, value in (
+        ("s.project", project),
+        ("s.status", status),
+        ("s.name", name),
+        ("s.assignee_session", assignee_session),
+    ):
         if value is not None:
             where.append(f"{column} = %s")
             args.append(value)

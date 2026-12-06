@@ -3814,6 +3814,25 @@
             }
           },
           {
+            "description": "Only specs this session is the assignee of.",
+            "in": "query",
+            "name": "assignee_session",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only specs this session is the assignee of.",
+              "title": "Assignee Session"
+            }
+          },
+          {
             "in": "query",
             "name": "limit",
             "required": false,

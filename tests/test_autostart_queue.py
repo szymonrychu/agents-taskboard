@@ -193,6 +193,17 @@ async def test_at_limit_holds_head(pool, conn, fake, client, presets, preset):
     assert not created(fake)
 
 
+async def test_superleader_session_does_not_count_toward_limit(
+    pool, conn, fake, client, presets, preset
+):
+    sid = add_session(fake, "a")
+    fake.sessions[sid]["spec"] = {"session_messaging": True}
+    _, a, _ = await queued(pool, "a", preset)
+    await configure(pool, "a", 1, 90)
+    assert await run(pool, client, presets) is True
+    assert row(conn, a)[:2] == ("handled", "started")
+
+
 async def test_other_project_sessions_do_not_count(pool, conn, fake, client, presets, preset):
     for _ in range(5):
         add_session(fake, "b")

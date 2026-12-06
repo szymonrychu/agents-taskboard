@@ -122,6 +122,19 @@ async def test_list_filters_and_pages(service_client, web_client):
     assert [s["name"] for s in r.json()["items"]] == ["two"]
 
 
+async def test_list_filters_on_assignee_session(service_client, web_client):
+    owned = await make_spec(service_client, name="owned")
+    await make_spec(service_client, name="other")
+    r = await service_client.patch(
+        f"{SPECS}/{owned['key']}", json={"version": 1, "assignee_session": S1}, headers=agent()
+    )
+    assert r.status_code == 200
+    r = await web_client.get(SPECS, params={"assignee_session": S1})
+    assert [s["name"] for s in r.json()["items"]] == ["owned"]
+    r = await web_client.get(SPECS, params={"assignee_session": S2})
+    assert r.json()["items"] == []
+
+
 async def test_patch_fields_and_stale(service_client):
     spec = await make_spec(service_client)
     url = f"{SPECS}/{spec['key']}"
