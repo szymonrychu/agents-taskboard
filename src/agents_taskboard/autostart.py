@@ -110,7 +110,7 @@ async def _attach(client: OrchestratorClient, session_id: str, start: SpecStart)
         raise
 
 
-async def handle_new(  # noqa: C901
+async def handle_new(
     pool: AsyncConnectionPool,
     client: OrchestratorClient,
     backoff_base: float,
@@ -151,10 +151,7 @@ async def handle_new(  # noqa: C901
                 nudged = await _attach(client, owner, start)
         except OrchestratorError as exc:
             if exc.status == 422:
-                # unknown_spec / spec_project_mismatch never succeed on retry
-                error = exc.code or "orchestrator_rejected"
-                if await spec_starts.mark_failed(conn, start.id, "new", error):
-                    await _trigger_failed(conn, start, error)
+                await _fail_rejected(conn, start, exc)
                 return True
             log.warning("spec start %s: nudge failed, will retry: %s", start.id, exc)
             failed = start.id
@@ -162,24 +159,36 @@ async def handle_new(  # noqa: C901
             log.warning("spec start %s: nudge failed, will retry: %s", start.id, exc)
             failed = start.id
         else:
-            if nudged is not None:
-                if await spec_starts.mark_nudged(conn, start.id, owner, str(nudged)):
-                    detail = {"start_id": start.id, "mode": "nudged", "session_id": owner}
-                    await append_spec_event(
-                        conn, start.spec_id, AUTOSTART_ACTOR, "implementation_triggered", detail
-                    )
-            else:
-                position = await spec_starts.enqueue(conn, start.id, start.owner_session or owner)
-                detail = {"start_id": start.id, "project": start.project, "position": position}
-                await append_spec_event(
-                    conn, start.spec_id, AUTOSTART_ACTOR, "implementation_queued", detail
-                )
-            await notify_spec_changed(conn, start.spec_id)
+            await _settle_new(conn, start, owner, nudged)
             return True
     # the claim transaction wrote nothing; count the failed attempt in a separate one
     async with pool.connection() as conn:
         await spec_starts.retry_later(conn, failed, "new", backoff_base, backoff_max)
     return False
+
+
+async def _settle_new(conn, start: SpecStart, owner: str | None, nudged: object) -> None:
+    """Record a `new` start as nudged (a live session took it) or queue it."""
+    if nudged is not None:
+        if await spec_starts.mark_nudged(conn, start.id, owner, str(nudged)):
+            detail = {"start_id": start.id, "mode": "nudged", "session_id": owner}
+            await append_spec_event(
+                conn, start.spec_id, AUTOSTART_ACTOR, "implementation_triggered", detail
+            )
+    else:
+        position = await spec_starts.enqueue(conn, start.id, start.owner_session or owner)
+        detail = {"start_id": start.id, "project": start.project, "position": position}
+        await append_spec_event(
+            conn, start.spec_id, AUTOSTART_ACTOR, "implementation_queued", detail
+        )
+    await notify_spec_changed(conn, start.spec_id)
+
+
+async def _fail_rejected(conn, start: SpecStart, exc: OrchestratorError) -> None:
+    """A 422 (unknown_spec / spec_project_mismatch) never succeeds on retry: fail the start."""
+    error = exc.code or "orchestrator_rejected"
+    if await spec_starts.mark_failed(conn, start.id, "new", error):
+        await _trigger_failed(conn, start, error)
 
 
 async def _trigger_failed(conn, start: SpecStart, error: str) -> None:
@@ -342,8 +351,7 @@ async def _serve_project(  # noqa: C901, PLR0911
         hold: str | None = None
         if not settings.on:
             hold = "autostart_off"
-        elif head.session_id is None and active >= settings.max_active_sessions:
-            # a requeued start whose session already exists holds its own slot
+        elif active >= settings.max_active_sessions:
             hold = "at_limit"
         else:
             gate = usage_gate(reading, settings.max_usage_pct)
