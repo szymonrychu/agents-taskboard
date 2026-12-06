@@ -205,7 +205,7 @@ async def test_label_notice_text_is_fixed_template(
     await run_until(fast, pool, client, lambda: statuses(conn) == ["sent"])
     (msg,) = fake.messages.values()
     assert msg["session_id"] == sid
-    assert msg["text"] == f"Task {key} was updated: {PUBLIC}/tasks/{key}"
+    assert msg["text"] == f"Task {key} was updated (no open questions): {PUBLIC}/tasks/{key}"
     (post,) = [r for r in fake.requests if r.method == "POST"]
     assert post.url.path == f"/api/v1/sessions/{sid}/messages"
 

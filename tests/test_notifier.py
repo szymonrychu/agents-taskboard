@@ -78,9 +78,18 @@ async def run_until(settings, pool, client, done) -> None:
         await asyncio.wait_for(task, 5)
 
 
-def test_notice_text_is_fixed_template():
-    assert notice_text("T-7", PUBLIC) == f"Task T-7 was updated: {PUBLIC}/tasks/T-7"
-    assert notice_text("T-7", PUBLIC + "/") == f"Task T-7 was updated: {PUBLIC}/tasks/T-7"
+@pytest.mark.parametrize(
+    ("count", "phrase"),
+    [(0, "no open questions"), (1, "1 open question"), (2, "2 open questions")],
+)
+def test_notice_texts_carry_open_count(count, phrase):
+    url = f"{PUBLIC}/tasks/T-7"
+    assert notice_text("T-7", PUBLIC, count) == f"Task T-7 was updated ({phrase}): {url}"
+    assert notice_text("T-7", PUBLIC + "/", count) == notice_text("T-7", PUBLIC, count)
+    assert (
+        spec_notice_text("S-3", PUBLIC + "/", count)
+        == f"Spec S-3 was updated ({phrase}): {PUBLIC}/specs/S-3"
+    )
 
 
 async def test_notice_text_ignores_title_and_body(service_client, fast, pool, conn, fake, client):
@@ -88,8 +97,36 @@ async def test_notice_text_ignores_title_and_body(service_client, fast, pool, co
     key = await notice(service_client, conn, sid, title=HOSTILE, body=HOSTILE)
     await run_until(fast, pool, client, lambda: statuses(conn) == ["sent"])
     (msg,) = fake.messages.values()
-    assert msg["text"] == f"Task {key} was updated: {PUBLIC}/tasks/{key}"
+    assert msg["text"] == f"Task {key} was updated (no open questions): {PUBLIC}/tasks/{key}"
     assert "ignore" not in msg["text"] and "rm -rf" not in msg["text"]
+
+
+async def test_task_notice_counts_open_unexpired_questions_only(
+    service_client, fast, pool, conn, fake, client
+):
+    sid = add_session(fake)
+    key = await notice(service_client, conn, sid)
+    for i in range(3):
+        r = await service_client.post(
+            f"{TASKS}/{key}/decisions",
+            json={
+                "question": f"q{i}?",
+                "options": [{"label": "y", "recommended": True}, {"label": "n"}],
+            },
+            headers=agent(sid),
+        )
+        assert r.status_code == 201, r.text
+    conn.execute(
+        "UPDATE decisions SET expires_at = now() - interval '1 second' WHERE id = %s",
+        (r.json()["id"],),
+    )
+    r = await service_client.post(
+        f"{TASKS}/{key}/approvals", json={"title": "ship?"}, headers=agent(sid)
+    )
+    assert r.status_code == 201, r.text
+    await run_until(fast, pool, client, lambda: statuses(conn) == ["sent"])
+    (msg,) = fake.messages.values()
+    assert msg["text"] == f"Task {key} was updated (2 open questions): {PUBLIC}/tasks/{key}"
 
 
 async def test_sends_regular_lane_to_asking_session(service_client, fast, pool, conn, fake, client):
@@ -251,11 +288,6 @@ async def agent_spec(service_client, session: str) -> tuple[str, int]:
     return key, int(key[2:])
 
 
-def test_spec_notice_text_is_fixed_template():
-    assert spec_notice_text("S-3", PUBLIC) == f"Spec S-3 was updated: {PUBLIC}/specs/S-3"
-    assert spec_notice_text("S-3", PUBLIC + "/") == f"Spec S-3 was updated: {PUBLIC}/specs/S-3"
-
-
 async def test_user_comment_notifies_creating_session(service_client, web_client, conn):
     key, spec_id = await agent_spec(service_client, "s-creator")
     r = await web_client.post(f"{SPECS}/{key}/comments", json={"body": "hm"})
@@ -330,7 +362,7 @@ async def test_spec_notice_is_sent_with_spec_text(
     await run_until(fast, pool, client, lambda: [n[4] for n in spec_notices(conn)] == ["sent"])
     (msg,) = fake.messages.values()
     assert msg["session_id"] == sid
-    assert msg["text"] == f"Spec {key} was updated: {PUBLIC}/specs/{key}"
+    assert msg["text"] == f"Spec {key} was updated (no open questions): {PUBLIC}/specs/{key}"
 
 
 def test_approval_notice_text_templates():
