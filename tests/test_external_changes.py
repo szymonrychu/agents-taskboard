@@ -168,8 +168,8 @@ async def test_nothing_scanned_when_no_event(pool, lookup):
 
 def test_notice_text_unchanged():
     assert (
-        notice_text("T-5", "https://tasks.example.test/")
-        == "Task T-5 was updated: https://tasks.example.test/tasks/T-5"
+        notice_text("T-5", "https://tasks.example.test/", 0)
+        == "Task T-5 was updated (no open questions): https://tasks.example.test/tasks/T-5"
     )
 
 

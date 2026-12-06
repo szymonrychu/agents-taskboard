@@ -61,14 +61,39 @@ LOCK_NAME = "agents-taskboard-notifier"
 NOTE_CHARS = 300
 
 
-def notice_text(key: str, public_url: str) -> str:
-    """The whole message: a task key and a link, never any task content."""
-    return f"Task {key} was updated: {task_url(public_url.rstrip('/'), key)}"
+def open_questions_text(count: int) -> str:
+    """'no open questions', '1 open question' or 'N open questions'."""
+    if count == 0:
+        return "no open questions"
+    return f"{count} open question{'' if count == 1 else 's'}"
 
 
-def spec_notice_text(key: str, public_url: str) -> str:
-    """The whole message about a spec: its key and a link, never any spec content."""
-    return f"Spec {key} was updated: {public_url.rstrip('/')}/specs/{key}"
+def notice_text(key: str, public_url: str, open_count: int) -> str:
+    """The whole message: a task key, its open question count and a link, never any content."""
+    url = task_url(public_url.rstrip("/"), key)
+    return f"Task {key} was updated ({open_questions_text(open_count)}): {url}"
+
+
+def spec_notice_text(key: str, public_url: str, open_count: int) -> str:
+    """The whole message about a spec: its key, its open question count and a link."""
+    url = f"{public_url.rstrip('/')}/specs/{key}"
+    return f"Spec {key} was updated ({open_questions_text(open_count)}): {url}"
+
+
+_TASK_OPEN_QUESTIONS_SQL = (
+    "SELECT count(*) FROM decisions WHERE task_id = %s AND status = 'open' AND kind = 'question'"
+)
+_SPEC_OPEN_QUESTIONS_SQL = (
+    "SELECT count(*) FROM decisions d JOIN tasks t ON t.id = d.task_id"
+    " WHERE t.spec_id = %s AND d.status = 'open' AND d.kind = 'question'"
+)
+
+
+async def count_open_questions(conn: psycopg.AsyncConnection, sql: str, id_: int) -> int:
+    async with conn.cursor() as cur:
+        await cur.execute(sql, (id_,))
+        row = await cur.fetchone()
+    return int(row[0]) if row else 0
 
 
 def approval_notice_text(
@@ -273,10 +298,12 @@ async def send_next(
                 notice.decision_id, task_key(task_id), status, answer, note, public_url
             )
         elif notice.spec_id is not None:
-            text = spec_notice_text(spec_key(notice.spec_id), public_url)
+            count = await count_open_questions(conn, _SPEC_OPEN_QUESTIONS_SQL, notice.spec_id)
+            text = spec_notice_text(spec_key(notice.spec_id), public_url, count)
         else:
             assert notice.task_id is not None
-            text = notice_text(task_key(notice.task_id), public_url)
+            count = await count_open_questions(conn, _TASK_OPEN_QUESTIONS_SQL, notice.task_id)
+            text = notice_text(task_key(notice.task_id), public_url, count)
         failed = None
         try:
             await client.post_message(notice.session_id, text)
