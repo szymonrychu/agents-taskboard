@@ -5,7 +5,7 @@ import httpx
 import pytest
 from agents_common.fake_orchestrator import FakeOrchestrator
 from agents_common.orchestrator import OrchestratorClient
-from helpers import post_spec
+from helpers import post_spec, post_task
 from test_api_tasks import TASKS, agent, create
 
 from agents_taskboard.db.decisions import expire_approvals
@@ -354,11 +354,19 @@ async def test_spec_notice_is_sent_with_spec_text(
 ):
     sid = add_session(fake)
     key, _ = await agent_spec(service_client, sid)
+    r = await post_task(service_client, json={"title": "own", "spec": key}, headers=agent(sid))
+    assert r.status_code == 201, r.text
+    r = await service_client.post(
+        f"{TASKS}/{r.json()['key']}/decisions",
+        json={"question": "q?", "options": [{"label": "y", "recommended": True}, {"label": "n"}]},
+        headers=agent(sid),
+    )
+    assert r.status_code == 201, r.text
     await web_client.post(f"{SPECS}/{key}/comments", json={"body": "secret comment"})
     await run_until(fast, pool, client, lambda: [n[4] for n in spec_notices(conn)] == ["sent"])
     (msg,) = fake.messages.values()
     assert msg["session_id"] == sid
-    assert msg["text"] == f"Spec {key} was updated (no open questions): {PUBLIC}/specs/{key}"
+    assert msg["text"] == f"Spec {key} was updated (1 open question): {PUBLIC}/specs/{key}"
 
 
 def test_approval_notice_text_templates():
