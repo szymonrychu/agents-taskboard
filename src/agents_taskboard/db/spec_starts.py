@@ -224,6 +224,45 @@ async def enqueue(
     return row[0] if row else None
 
 
+async def nudged_of_approved(conn: psycopg.AsyncConnection) -> list[tuple[int, int, str, str]]:
+    """The latest start of each approved spec when it was nudged: (start id, spec id, project,
+    owner session). Nothing claimed a step yet, since the server moves the spec to in_progress
+    on the first claim."""
+    cur = await conn.execute(
+        "SELECT st.id, st.spec_id, st.project, st.owner_session FROM spec_starts st"
+        " JOIN specs sp ON sp.id = st.spec_id"
+        " WHERE st.status = 'handled' AND st.mode = 'nudged' AND st.owner_session IS NOT NULL"
+        " AND sp.deleted_at IS NULL AND coalesce(sp.previous_status, sp.status) = 'approved'"
+        " AND st.ordinal = (SELECT max(ordinal) FROM spec_starts WHERE spec_id = st.spec_id)"
+        " ORDER BY st.id"
+    )
+    return [tuple(r) for r in await cur.fetchall()]
+
+
+async def requeue_nudged(
+    conn: psycopg.AsyncConnection, start_id: int, spec_id: int, project: str, owner: str
+) -> bool:
+    """Put a nudged row back at the tail of its queue (status-guarded) and clear the spec
+    assignee when it still names the dead owner."""
+    await lock_queue(conn, project)
+    cur = await conn.execute(
+        "UPDATE spec_starts SET status = 'queued', mode = NULL, message_id = NULL, error = NULL,"
+        " hold_reason = NULL, finished_at = NULL, updated_at = now(),"
+        " position = (SELECT coalesce(max(position), 0) + 1 FROM spec_starts"
+        "             WHERE project = %s AND status = 'queued')"
+        " WHERE id = %s AND status = 'handled' AND mode = 'nudged'",
+        (project, start_id),
+    )
+    if cur.rowcount != 1:
+        return False
+    await conn.execute(
+        "UPDATE specs SET assignee_session = NULL, assignee_slug = NULL"
+        " WHERE id = %s AND assignee_session = %s",
+        (spec_id, owner),
+    )
+    return True
+
+
 async def retry_later(
     conn: psycopg.AsyncConnection,
     start_id: int,

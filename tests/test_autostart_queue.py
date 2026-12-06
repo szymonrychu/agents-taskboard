@@ -571,3 +571,29 @@ async def test_enabled_with_a_limit_unset_holds(pool, conn, fake, client, preset
     assert await run(pool, client, presets) is False
     assert row(conn, a)[3] == "autostart_off"
     assert not created(fake)
+
+
+@pytest.mark.parametrize(("spec_status", "requeued"), [("approved", True), ("in_progress", False)])
+async def test_nudged_start_of_ended_owner_requeues_only_while_approved(
+    pool, conn, fake, client, presets, preset, spec_status, requeued
+):
+    spec_id, a, _ = await queued(pool, "a", preset)
+    owner = add_session(fake, "a", desired="stopped")
+    conn.execute(
+        "UPDATE spec_starts SET status = 'handled', mode = 'nudged', position = NULL,"
+        " owner_session = %s, finished_at = now() WHERE id = %s",
+        (owner, a),
+    )
+    conn.execute(
+        "UPDATE specs SET status = %s, assignee_session = %s, assignee_slug = 'x' WHERE id = %s",
+        (spec_status, owner, spec_id),
+    )
+    await run(pool, client, presets)
+    status, mode = row(conn, a)[:2]
+    assignee = conn.execute(
+        "SELECT assignee_session FROM specs WHERE id = %s", (spec_id,)
+    ).fetchone()[0]
+    if requeued:
+        assert (status, mode, assignee) == ("queued", None, None)
+    else:
+        assert (status, mode, assignee) == ("handled", "nudged", owner)
