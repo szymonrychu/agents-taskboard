@@ -40,3 +40,13 @@ class PresetLookup:
         if session_id is None:
             return None
         return await self.of_session(session_id)
+
+    async def superleader_manageable(self, preset_id: str) -> bool:
+        """Whether the orchestrator knows the preset and marks it superleader_manageable. The
+        shared client's Preset model drops that flag, so read the raw preset. NotFound is False;
+        an orchestrator failure raises."""
+        try:
+            raw = await self._client._request("GET", f"/api/v1/presets/{preset_id}")
+        except NotFound:
+            return False
+        return bool(raw and raw.get("superleader_manageable") is True)

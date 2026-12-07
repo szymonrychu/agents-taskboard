@@ -3930,7 +3930,7 @@
                 }
               }
             },
-            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden)"
+            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden, not_manageable)"
           },
           "422": {
             "content": {
@@ -3976,7 +3976,7 @@
                 }
               }
             },
-            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden)"
+            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden, not_manageable)"
           },
           "409": {
             "content": {
@@ -4062,7 +4062,7 @@
                 }
               }
             },
-            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden)"
+            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden, not_manageable)"
           }
         },
         "summary": "Get Queue"
@@ -4100,7 +4100,7 @@
                 }
               }
             },
-            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden)"
+            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden, not_manageable)"
           },
           "422": {
             "content": {
@@ -4152,7 +4152,7 @@
                 }
               }
             },
-            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden)"
+            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden, not_manageable)"
           },
           "404": {
             "content": {
@@ -4221,7 +4221,7 @@
                 }
               }
             },
-            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden)"
+            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden, not_manageable)"
           },
           "404": {
             "content": {
@@ -4283,7 +4283,7 @@
                 }
               }
             },
-            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden)"
+            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden, not_manageable)"
           },
           "404": {
             "content": {
@@ -4330,7 +4330,7 @@
                 }
               }
             },
-            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden)"
+            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden, not_manageable)"
           },
           "404": {
             "content": {
@@ -4387,7 +4387,7 @@
                 }
               }
             },
-            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden)"
+            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden, not_manageable)"
           },
           "404": {
             "content": {
@@ -4508,7 +4508,7 @@
                 }
               }
             },
-            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden)"
+            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden, not_manageable)"
           },
           "404": {
             "content": {
@@ -4575,7 +4575,7 @@
                 }
               }
             },
-            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden)"
+            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden, not_manageable)"
           },
           "404": {
             "content": {
@@ -4664,7 +4664,7 @@
                 }
               }
             },
-            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden)"
+            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden, not_manageable)"
           },
           "404": {
             "content": {
@@ -4752,7 +4752,7 @@
                 }
               }
             },
-            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden)"
+            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden, not_manageable)"
           },
           "404": {
             "content": {
@@ -4830,7 +4830,7 @@
                 }
               }
             },
-            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden)"
+            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden, not_manageable)"
           },
           "404": {
             "content": {
@@ -4899,7 +4899,7 @@
                 }
               }
             },
-            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden)"
+            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden, not_manageable)"
           },
           "404": {
             "content": {
@@ -4983,7 +4983,7 @@
                 }
               }
             },
-            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden)"
+            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden, not_manageable)"
           },
           "404": {
             "content": {
@@ -5059,7 +5059,7 @@
                 }
               }
             },
-            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden)"
+            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden, not_manageable)"
           },
           "404": {
             "content": {
@@ -5176,7 +5176,7 @@
                 }
               }
             },
-            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden)"
+            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden, not_manageable)"
           },
           "404": {
             "content": {
@@ -5273,7 +5273,7 @@
                 }
               }
             },
-            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden)"
+            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden, not_manageable)"
           },
           "404": {
             "content": {
@@ -5332,7 +5332,7 @@
                 }
               }
             },
-            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden)"
+            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden, not_manageable)"
           },
           "404": {
             "content": {
@@ -5381,7 +5381,7 @@
                 }
               }
             },
-            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden)"
+            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden, not_manageable)"
           },
           "404": {
             "content": {
@@ -5438,7 +5438,7 @@
                 }
               }
             },
-            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden)"
+            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden, not_manageable)"
           },
           "404": {
             "content": {
@@ -5507,7 +5507,7 @@
                 }
               }
             },
-            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden)"
+            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden, not_manageable)"
           },
           "404": {
             "content": {
@@ -5565,7 +5565,7 @@
                 }
               }
             },
-            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden)"
+            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden, not_manageable)"
           },
           "404": {
             "content": {
@@ -5653,7 +5653,7 @@
                 }
               }
             },
-            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden)"
+            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden, not_manageable)"
           },
           "404": {
             "content": {
@@ -5756,7 +5756,7 @@
                 }
               }
             },
-            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden)"
+            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden, not_manageable)"
           },
           "404": {
             "content": {
@@ -5825,7 +5825,7 @@
                 }
               }
             },
-            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden)"
+            "description": "forbidden (forbidden, user_only, superleader_only, project_forbidden, not_manageable)"
           },
           "404": {
             "content": {

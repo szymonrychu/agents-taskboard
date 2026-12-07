@@ -11,6 +11,7 @@ from collections.abc import Callable
 from typing import Annotated, Any
 
 import psycopg
+from agents_common.orchestrator import OrchestratorError, OrchestratorUnavailable
 from fastapi import APIRouter, Depends, Request, Response
 
 from agents_taskboard.api.actors import DEFAULT_PROJECT, Actor
@@ -94,6 +95,20 @@ def settings_view(found: settings_repo.AutostartSettings) -> dict[str, Any]:
     }
 
 
+async def require_manageable_preset(request: Request, preset_id: str) -> None:
+    """A superleader may only choose presets the user marked superleader_manageable (the
+    orchestrator refuses it session creation from any other, decision 388); the taskboard starts
+    sessions with service credentials, so it checks the same at the choice."""
+    try:
+        manageable = await request.app.state.presets.superleader_manageable(preset_id)
+    except (OrchestratorError, OrchestratorUnavailable):
+        raise ApiError(
+            503, "upstream_unavailable", "the orchestrator cannot validate the preset"
+        ) from None
+    if not manageable:
+        raise ApiError(403, "not_manageable", "the preset is not manageable by a superleader")
+
+
 def _add_queue_routes(router: APIRouter, actor_dep: Callable[..., Actor]) -> None:
     ActorDep = Annotated[Actor, Depends(actor_dep)]
 
@@ -112,6 +127,8 @@ def _add_queue_routes(router: APIRouter, actor_dep: Callable[..., Actor]) -> Non
         if body.project != DEFAULT_PROJECT:
             await request.app.state.projects.require_active(body.project)
         changes = body.model_dump(exclude_unset=True, exclude={"project"})
+        if actor.is_superleader and changes.get("preset_id") is not None:
+            await require_manageable_preset(request, changes["preset_id"])
         async with pool_of(request).connection() as conn:
             await settings_repo.patch_settings(conn, body.project, changes, updated_by_of(actor))
             (queue,) = await project_queues(conn, actor, body.project)

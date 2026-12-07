@@ -821,10 +821,10 @@ async def release_in_progress(
 ) -> bool:
     """Return an in_progress spec nobody works on any more to approved (S-269): the status
     under a block too, assignee cleared, the in_progress steps of the `ended` sessions open
-    again with no assignee, one `spec_updated` event by `actor` and one `unblock` start (resume
-    from the plan). Guarded against the snapshot going stale: False when the spec left
-    in_progress, its assignee is no longer `assignee`, or a session outside `ended` holds one
-    of its in_progress steps."""
+    again with no assignee, one `spec_updated` event by `actor` and, unless the spec is blocked
+    (its start queues at unblock), one `unblock` start (resume from the plan). Guarded against
+    the snapshot going stale: False when the spec left in_progress, its assignee is no longer
+    `assignee`, or a session outside `ended` holds one of its in_progress steps."""
     from agents_taskboard.db.spec_starts import insert_start
 
     async with conn.transaction():
@@ -838,7 +838,7 @@ async def release_in_progress(
             " AND assignee_session IS NOT DISTINCT FROM %s"
             " AND NOT EXISTS (SELECT 1 FROM tasks WHERE spec_id = %s AND step IS NOT NULL"
             " AND status = 'in_progress' AND assignee_session IS NOT NULL"
-            " AND assignee_session <> ALL(%s)) RETURNING project",
+            " AND assignee_session <> ALL(%s)) RETURNING project, status",
             (spec_id, assignee, spec_id, ended),
         )
         row = await cur.fetchone()
@@ -862,7 +862,8 @@ async def release_in_progress(
             "by": "session_ended",
         }
         event_id = await append_spec_event(conn, spec_id, actor, "spec_updated", detail)
-        await insert_start(conn, spec_id, event_id, row[0], trigger="unblock")
+        if row[1] != "blocked":  # a blocked spec queues its start at unblock (S-140)
+            await insert_start(conn, spec_id, event_id, row[0], trigger="unblock")
         await notify_spec_changed(conn, spec_id)
     return True
 

@@ -241,17 +241,17 @@ async def enqueue(
     project, spec_id = found
     await lock_queue(conn, project)
     cur = await conn.execute(
-        "SELECT 1 FROM spec_starts WHERE id = %s AND status = 'new'", (start_id,)
+        "SELECT 1 FROM spec_starts WHERE id = %s AND status = 'new' FOR UPDATE", (start_id,)
     )
     if await cur.fetchone() is None:
         return None
     position = await _open_slot(conn, project, spec_id)
-    await conn.execute(
+    cur = await conn.execute(
         "UPDATE spec_starts SET status = 'queued', owner_session = %s, position = %s,"
-        " updated_at = now() WHERE id = %s",
+        " updated_at = now() WHERE id = %s AND status = 'new'",
         (owner_session, position, start_id),
     )
-    return position
+    return position if cur.rowcount == 1 else None
 
 
 async def nudged_of_approved(conn: psycopg.AsyncConnection) -> list[tuple[int, int, str, str]]:
