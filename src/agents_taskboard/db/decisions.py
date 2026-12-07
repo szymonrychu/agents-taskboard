@@ -21,7 +21,7 @@ from psycopg.types.json import Jsonb
 from agents_taskboard.api.actors import Actor
 from agents_taskboard.db.blocked import lock_task_spec, sync_blocked, underlying
 from agents_taskboard.db.events import append_event, notify_changed
-from agents_taskboard.db.hook_events import enqueue_hook_event
+from agents_taskboard.db.hook_events import enqueue_hook_event, enqueue_task_updated
 from agents_taskboard.db.notices import enqueue_approval_notice, enqueue_decision_notice
 from agents_taskboard.db.scope import scoped
 from agents_taskboard.db.specs import (
@@ -338,12 +338,15 @@ async def _archive_on_answer(
         "UPDATE tasks t SET status = 'dropped', version = version + 1, updated_at = now()"
         " FROM (SELECT id, status FROM tasks WHERE spec_id = %s"
         " AND status NOT IN ('done', 'dropped')"
-        " ORDER BY id FOR UPDATE) o WHERE t.id = o.id RETURNING t.id, o.status",
+        " ORDER BY id FOR UPDATE) o WHERE t.id = o.id RETURNING t.id, o.status, t.project",
         (spec_id,),
     )
-    for task_id, was in sorted(await cur.fetchall()):
+    for task_id, was, project in sorted(await cur.fetchall()):
         await append_event(
             conn, task_id, USER, "status_changed", {"from": was, "to": "dropped", **cause}
+        )
+        await enqueue_task_updated(
+            conn, USER.kind, USER.session_id, project, task_key(task_id), {"status"}
         )
         await notify_changed(conn, task_id)
     detail = {"fields": ["status"], "status": {"from": old, "to": "archived"}, **cause}

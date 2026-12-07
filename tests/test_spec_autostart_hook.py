@@ -366,6 +366,8 @@ async def test_archive_or_drop_answer_never_approves(
         (int(key[2:]),),
     ).fetchone()[0]
     assert detail["status"]["to"] == "archived" and detail["decision_id"] == did
+    kinds = [r[0] for r in conn.execute("SELECT kind FROM hook_events ORDER BY id").fetchall()]
+    assert kinds.count("task_updated") >= 1 and "spec_updated" in kinds  # S-271 parity
 
 
 async def test_nudged_of_approved_skips_archive_answer_approval(
