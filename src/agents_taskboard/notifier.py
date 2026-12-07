@@ -51,7 +51,6 @@ from agents_taskboard.db.notices import (
 from agents_taskboard.db.spec_starts import START_CHANNEL
 from agents_taskboard.db.specs import spec_key
 from agents_taskboard.db.tasks import task_key, task_url
-from agents_taskboard.presets import PresetLookup
 from agents_taskboard.settings import Settings
 from agents_taskboard.usage import UsageClient
 
@@ -384,7 +383,6 @@ async def _deliver(
     client: OrchestratorClient,
     hooks: HookEventSender,
     usage: UsageSource | None,
-    presets: PresetLookup,
 ) -> tuple[bool, bool]:
     """One sending pass: notices, hook events, new spec starts, start queues. Returns (a
     notice, hook event or start get handled, queues did work)."""
@@ -411,7 +409,6 @@ async def _deliver(
         pool,
         client,
         usage,
-        presets,
         settings.notifier_poll_seconds,
         settings.notifier_backoff_max_seconds,
     )
@@ -424,14 +421,12 @@ def _defaults(
     client: OrchestratorClient,
     lookup: SessionLookup | None,
     hooks: HookEventSender | None,
-    presets: PresetLookup | None,
-) -> tuple[SessionLookup, HookEventSender, PresetLookup]:
+) -> tuple[SessionLookup, HookEventSender]:
     """Fill the collaborators the caller did not inject."""
     token = settings.orchestrator_token.get_secret_value()
     return (
         SessionLookup(settings.orchestrator_url, token) if lookup is None else lookup,
         HookEventSender(settings.orchestrator_url, token) if hooks is None else hooks,
-        PresetLookup(client) if presets is None else presets,
     )
 
 
@@ -442,19 +437,18 @@ async def run_notifier(
     stop: asyncio.Event,
     lookup: SessionLookup | None = None,
     usage: UsageSource | None = None,
-    presets: PresetLookup | None = None,
     hooks: HookEventSender | None = None,
 ) -> None:
     """Expire due approvals, then scan label events, then drain due notices, then handle new spec
     starts, then run the spec start queues (`usage` None: the gate reads usage_unknown and nothing
-    starts; `presets` defaults to a lookup over `client`), then wait for NOTIFY task_changed,
+    starts), then wait for NOTIFY task_changed,
     spec_changed or spec_start or the poll interval. A failed send only reschedules its own row
     (exponential, capped), so it never stalls other notices; a failed label lookup leaves its event
     unscanned and pauses only the scanning (same backoff), never the sending. Runs until `stop` is
     set."""
     own = lookup is None
     own_hooks = hooks is None
-    lookup, hooks, presets = _defaults(settings, client, lookup, hooks, presets)
+    lookup, hooks = _defaults(settings, client, lookup, hooks)
     wake = asyncio.Event()
     backoff = _ScanBackoff(settings)
     loop = asyncio.get_running_loop()
@@ -468,7 +462,7 @@ async def run_notifier(
             wake.clear()
             expired = await _expire(pool)
             scanned = await backoff.scan(pool, lookup, loop.time())
-            handled, queued = await _deliver(settings, pool, client, hooks, usage, presets)
+            handled, queued = await _deliver(settings, pool, client, hooks, usage)
             idle = not handled and scanned is None
             if idle and not queued and not expired:
                 wait = settings.notifier_poll_seconds
@@ -494,11 +488,10 @@ async def run_singleton(
     stop: asyncio.Event,
     lookup: SessionLookup | None = None,
     usage: UsageSource | None = None,
-    presets: PresetLookup | None = None,
 ) -> None:
     """One notifier cluster-wide: wait for the advisory lock, then run."""
     async with advisory_singleton(pool, LOCK_NAME):
-        await run_notifier(settings, pool, client, stop, lookup, usage, presets)
+        await run_notifier(settings, pool, client, stop, lookup, usage)
 
 
 async def serve(settings: Settings, stop: asyncio.Event) -> None:
@@ -515,7 +508,7 @@ async def serve(settings: Settings, stop: asyncio.Event) -> None:
             cache_seconds=settings.usage_cache_seconds,
         )
     try:
-        await run_singleton(settings, pool, client, stop, usage=usage, presets=PresetLookup(client))
+        await run_singleton(settings, pool, client, stop, usage=usage)
     finally:
         if usage is not None:
             await usage.aclose()

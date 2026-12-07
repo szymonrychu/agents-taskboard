@@ -31,10 +31,10 @@ from agents_taskboard.db import spec_starts
 from agents_taskboard.db.events import append_spec_event, notify_spec_changed
 from agents_taskboard.db.project_settings import AutostartSettings, settings_for
 from agents_taskboard.db.spec_starts import SpecStart, SpecStartStore
+from agents_taskboard.db.specs import add_comment as add_spec_comment
 from agents_taskboard.db.specs import clear_assignee, spec_key, spec_owner
 from agents_taskboard.db.steps import gate_task_id
 from agents_taskboard.db.tasks import add_comment
-from agents_taskboard.presets import PresetLookup
 from agents_taskboard.usage import UsageReading, usage_gate
 
 log = logging.getLogger(__name__)
@@ -254,11 +254,13 @@ async def _dispatch_start(  # noqa: PLR0911
             await notify_spec_changed(conn, start.spec_id)
         return moved
     except NotFound:
-        if not await store.finish(start.id, "failed", "preset_not_found"):
-            return False
+        log.warning("spec start %s: preset %s not found, held", start.id, start.preset_id)
         async with pool.connection() as conn:
-            await _trigger_failed(conn, start, "preset_not_found")
-        return True
+            moved = await spec_starts.requeue_head(conn, start.id, "preset_not_found", now)
+            if moved and start.hold_reason != "preset_not_found":
+                await _post_hold_comment(conn, start, "preset_not_found")
+            await notify_spec_changed(conn, start.spec_id)
+        return moved
     except OrchestratorError as exc:
         # a permanent 4xx (422 unknown project, 400, 403) never succeeds on retry and would block
         # the project's queue at the head: fail the start instead
@@ -310,27 +312,46 @@ async def resume_in_progress(
     return changed
 
 
-async def _fail_no_preset(pool: AsyncConnectionPool, head: SpecStart) -> bool:
+async def _hold_unresolved(pool: AsyncConnectionPool, head: SpecStart, reason: str) -> None:
+    """Keep the head queued with hold `reason` (no resolvable preset) and say so once, on the
+    first hold, on the gate task (else on the spec). The next pass retries."""
     async with pool.connection() as conn:
-        if not await spec_starts.mark_failed(conn, head.id, "queued", "no_preset"):
-            return False
-        await _trigger_failed(conn, head, "no_preset")
-        gate = await gate_task_id(conn, head.spec_id)
-        if gate is not None:
-            await add_comment(
-                conn,
-                AUTOSTART_ACTOR,
-                gate,
-                f"Spec {spec_key(head.spec_id)} was approved but no implementation session"
-                " could start: no preset. Start one by hand.",
-            )
-    return True
+        if not await spec_starts.set_hold(conn, head.id, reason):
+            return
+        await _post_hold_comment(conn, head, reason)
+        await notify_spec_changed(conn, head.spec_id)
+
+
+async def _post_hold_comment(conn, head: SpecStart, reason: str) -> None:
+    key = spec_key(head.spec_id)
+    why = (
+        "the preset no longer exists" if reason == "preset_not_found" else "no preset is resolvable"
+    )
+    body = (
+        f"Spec {key} was approved but its implementation session cannot start yet: {why}. It stays"
+        " queued and starts once the spec or the project has a valid default preset."
+    )
+    gate = await gate_task_id(conn, head.spec_id)
+    if gate is not None:
+        await add_comment(conn, AUTOSTART_ACTOR, gate, body)
+    else:
+        await add_spec_comment(
+            conn,
+            AUTOSTART_ACTOR,
+            head.spec_id,
+            path=None,
+            version=None,
+            anchor=None,
+            body=body,
+            suggestion=None,
+            attachments=[],
+            client_key=None,
+        )
 
 
 async def _serve_project(  # noqa: C901, PLR0911
     pool: AsyncConnectionPool,
     client: OrchestratorClient,
-    presets: PresetLookup,
     project: str,
     settings: AutostartSettings,
     active: int,
@@ -371,9 +392,10 @@ async def _serve_project(  # noqa: C901, PLR0911
         reason = invalid_reason(spec[1], head.trigger)
         if reason is not None:
             return await _drop_invalid(conn, head, "queued", reason)
-    preset = spec[0] or await presets.project_default(project)
+    preset = spec[0] or settings.preset_id
     if preset is None:
-        return await _fail_no_preset(pool, head)
+        await _hold_unresolved(pool, head, "no_preset")
+        return False
     slug = start_slug(head.spec_id, head.ordinal)
     async with pool.connection() as conn:
         # under the queue lock: a move or remove since the head was read wins this pass
@@ -411,7 +433,6 @@ async def run_queues(
     pool: AsyncConnectionPool,
     client: OrchestratorClient,
     usage: UsageSource | None,
-    presets: PresetLookup,
     backoff_base: float,
     backoff_max: float,
 ) -> bool:
@@ -448,7 +469,6 @@ async def run_queues(
         if await _serve_project(
             pool,
             client,
-            presets,
             project,
             limits[project],
             active[project],

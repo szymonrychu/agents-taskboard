@@ -43,6 +43,7 @@ def test_migrate_applies_and_prints_names(monkeypatch, empty_db_url, capsys):
         "0011_spec_in_progress.sql",
         "0012_autostart_enabled.sql",
         "0013_hook_events.sql",
+        "0014_project_preset.sql",
     ]
     assert main(["migrate"]) == 0
     assert capsys.readouterr().out == ""

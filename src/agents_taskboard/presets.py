@@ -1,5 +1,5 @@
-"""Preset capture for new specs (S-51 Q4): the preset of the creating session, else the
-project's default preset. Never raises: an orchestrator failure gives None."""
+"""Preset capture for new specs (S-51 Q4, S-269): the preset of the creating session, else none.
+Never raises: an orchestrator failure gives None."""
 
 from __future__ import annotations
 
@@ -34,21 +34,9 @@ class PresetLookup:
             return None
         return None if session.preset_id is None else str(session.preset_id)
 
-    async def project_default(self, project: str) -> str | None:
-        """The id of the project's default preset; None when there is none or on error."""
-        try:
-            presets = await self._client.list_presets()
-        except (OrchestratorError, OrchestratorUnavailable):
-            log.warning("presets unavailable for project %s", project, exc_info=True)
+    async def for_new_spec(self, session_id: str | None) -> str | None:
+        """The preset a new spec records: the creating session's, else None (the project's
+        default preset lives in the project settings and is read at start time)."""
+        if session_id is None:
             return None
-        for preset in presets:
-            if preset.is_default and preset.project == project:
-                return str(preset.id)
-        return None
-
-    async def for_new_spec(self, session_id: str | None, project: str) -> str | None:
-        if session_id is not None:
-            found = await self.of_session(session_id)
-            if found is not None:
-                return found
-        return await self.project_default(project)
+        return await self.of_session(session_id)

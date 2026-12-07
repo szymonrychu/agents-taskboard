@@ -21,6 +21,7 @@ class AutostartSettings:
     max_usage_pct: int | None
     updated_at: datetime | None
     enabled: bool = False
+    preset_id: str | None = None
 
     @property
     def configured(self) -> bool:
@@ -32,7 +33,7 @@ class AutostartSettings:
         return self.enabled and self.configured
 
 
-_COLUMNS = "project, max_active_sessions, max_usage_pct, updated_at, enabled"
+_COLUMNS = "project, max_active_sessions, max_usage_pct, updated_at, enabled, preset_id"
 
 
 async def settings_for(
@@ -65,17 +66,17 @@ async def get_settings(conn: psycopg.AsyncConnection, project: str) -> Autostart
     return (await settings_for(conn, [project]))[project]
 
 
-_PATCHABLE = ("enabled", "max_active_sessions", "max_usage_pct")
+_PATCHABLE = ("enabled", "max_active_sessions", "max_usage_pct", "preset_id")
 
 
 async def patch_settings(
     conn: psycopg.AsyncConnection,
     project: str,
-    changes: dict[str, bool | int | None],
+    changes: dict[str, bool | int | str | None],
     updated_by: str | None = None,
 ) -> AutostartSettings:
     """Upsert only the given fields (omitted keeps the stored value; a new row starts from NULL
-    limits and `enabled` false) and wake the notifier (payload: the project)."""
+    limits, no preset and `enabled` false) and wake the notifier (payload: the project)."""
     fields = [name for name in _PATCHABLE if name in changes]
     names = ", ".join(["project", *fields, "updated_by"])
     marks = ", ".join(["%s"] * (len(fields) + 2))
