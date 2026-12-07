@@ -1,17 +1,23 @@
 """The hook-event outbox: rows queued with the write, delivered to the orchestrator route."""
 
 import json
+import uuid
 
 import httpx
 import pytest
 from helpers import SPECS, post_spec
 from test_api_steps import make_spec as make_step_spec
-from test_api_steps import seed_steps
+from test_api_steps import put_steps, seed_steps, step
 from test_api_tasks import S1, S2, TASKS, agent, create
 from test_approvals import ask_approval
+from test_autostart_queue import working
 from test_decisions import ask, dec_url
+from test_spec_blocked import answer
+from test_spec_in_progress import approved_with_steps, claim
 
+from agents_taskboard.api.actors import Actor
 from agents_taskboard.db.hook_events import claim_hook_event
+from agents_taskboard.db.steps import in_progress_specs, release_in_progress
 from agents_taskboard.notifier import HookEventSender, send_next_hook_event
 
 pytestmark = pytest.mark.critical
@@ -300,3 +306,71 @@ async def test_answer_that_approves_the_spec_sends_no_spec_notice(service_client
     status = (await web_client.get(f"{SPECS}/{key}")).json()["status"]
     assert status == "approved"
     assert assignee_notices(conn) == []
+
+
+async def test_answer_that_unblocks_to_in_progress_sends_no_spec_notice(
+    service_client, web_client, conn
+):
+    key, _ = await approved_with_steps(service_client, web_client)
+    task = (await create(service_client, spec=key))["key"]
+    did = await ask(service_client, task)
+    await claim(service_client, key)
+    conn.execute("UPDATE specs SET assignee_session = %s", (S2,))
+    await answer(web_client, task, did.json()["id"])
+    assert (await web_client.get(f"{SPECS}/{key}")).json()["status"] == "in_progress"
+    assert assignee_notices(conn) == []
+
+
+# -- task_updated from the remaining task writes (S-271) ---------------------------------------
+
+
+async def test_task_write_precedence_status_beats_assignee(service_client, conn):
+    task = await create(service_client)
+    await patch_task(
+        service_client, task["key"], agent(S2), status="in_progress", assignee_session=S2
+    )
+    assert [e[4] for e in task_events(conn)] == ["status"]
+
+
+async def test_todo_replace_enqueues_todo_fields(service_client, conn):
+    task = await create(service_client)
+    r = await service_client.put(
+        f"{TASKS}/{task['key']}/todo", json={"items": [{"text": "a"}]}, headers=agent(S2)
+    )
+    assert r.status_code == 200, r.text
+    assert [(e[2], e[3], e[4]) for e in task_events(conn)] == [("agent", S2, "fields")]
+
+
+async def test_todo_item_patch_enqueues_fields(service_client, conn):
+    task = await create(service_client)
+    url = f"{TASKS}/{task['key']}/todo"
+    put = await service_client.put(url, json={"items": [{"text": "a"}]}, headers=agent())
+    before = len(task_events(conn))
+    r = await service_client.patch(
+        f"{url}/{put.json()['todo'][0]['id']}", json={"status": "done"}, headers=agent(S2)
+    )
+    assert r.status_code == 200, r.text
+    assert [(e[3], e[4]) for e in task_events(conn)][before:] == [(S2, "fields")]
+
+
+async def test_dropped_step_enqueues_status_with_actor_session(service_client, conn):
+    spec = await make_step_spec(service_client)
+    await seed_steps(service_client, spec)
+    before = len(task_events(conn))
+    r = await put_steps(service_client, spec, [step(1)], 1, headers=agent(S2))
+    assert r.status_code == 200, r.text
+    assert [(e[2], e[3], e[4]) for e in task_events(conn)][before:] == [
+        ("agent", S2, "status"),
+        ("agent", S2, "status"),
+    ]
+
+
+async def test_release_in_progress_enqueues_status_per_reopened_step(pool, conn):
+    owner = str(uuid.uuid4())
+    spec_id, claimed, _ = await working(pool, owner)
+    async with pool.connection() as c:
+        ((_, assignee, ended),) = await in_progress_specs(c)
+        assert await release_in_progress(
+            c, Actor(kind="agent", slug="session_ended"), spec_id, assignee, ended
+        )
+    assert [(e[0], e[1], e[4]) for e in task_events(conn)] == [("a", f"T-{claimed}", "status")]

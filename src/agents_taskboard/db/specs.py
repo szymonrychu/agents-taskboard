@@ -694,11 +694,11 @@ async def record_spec_update(
 ) -> None:
     """The tail of every spec write, after its UPDATE: log one `spec_updated` event with `detail`
     and notify the owner of a user's change (S-271). An approval also records the document
-    versions it approved and queues one start
-    (`after` is the spec row as written: project, assignee_session, created_by_session). The
-    owner approving its own spec starts nothing (S-51 Q2); every other approval queues one start,
-    whose nudge replaces the generic spec notice. An approval that leaves the spec blocked queues
-    nothing: whatever unblocks it does (`sync_blocked`, S-140 Q8)."""
+    versions it approved and queues one start. `after` is the spec row as written: project,
+    assignee_session, created_by_session. The owner approving its own spec starts nothing
+    (S-51 Q2); every other approval queues one start, whose nudge replaces the generic spec
+    notice. An approval that leaves the spec blocked queues nothing: whatever unblocks it does
+    (`sync_blocked`, S-140 Q8)."""
     if approved:
         detail["versions"] = {d["path"]: d["version"] for d in await list_documents(conn, spec_id)}
     event_id = await append_spec_event(conn, spec_id, actor, "spec_updated", detail)
