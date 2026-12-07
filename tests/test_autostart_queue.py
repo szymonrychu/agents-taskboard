@@ -18,6 +18,7 @@ from agents_taskboard.db import spec_starts as repo
 from agents_taskboard.db.events import append_spec_event
 from agents_taskboard.db.project_settings import patch_settings
 from agents_taskboard.db.specs import spec_key
+from agents_taskboard.db.steps import in_progress_specs, release_in_progress
 from agents_taskboard.notifier import run_notifier
 from agents_taskboard.usage import UsageReading
 
@@ -727,5 +728,55 @@ async def test_failing_session_list_releases_nothing(pool, conn, fake, client):
     fake.fail_next("list_sessions", 503)
     await run(pool, client)
     assert spec_state(conn, spec_id) == ("in_progress", None, owner)
+    assert task_state(conn, claimed) == ("in_progress", owner)
+    assert spec_starts_of(conn, spec_id) == []
+
+
+async def test_empty_session_list_releases_nothing(pool, conn, fake, client):
+    owner = str(uuid.uuid4())
+    spec_id, *_ = await working(pool, owner)
+    await run(pool, client)
+    assert spec_state(conn, spec_id) == ("in_progress", None, owner)
+    assert spec_starts_of(conn, spec_id) == []
+
+
+@pytest.mark.parametrize("case", ["missing_from_list", "lookup_fails"])
+async def test_unconfirmed_end_releases_nothing(pool, conn, fake, client, monkeypatch, case):
+    add_session(fake, "a")  # an unrelated live session: the list is not empty
+    owner = add_session(fake, "a") if case == "missing_from_list" else str(uuid.uuid4())
+    spec_id, claimed, _ = await working(pool, owner)
+    listed = client.list_sessions
+
+    async def partial():
+        return [s for s in await listed() if str(s.id) != owner]
+
+    monkeypatch.setattr(client, "list_sessions", partial)
+    if case == "lookup_fails":
+        fake.fail_next("get_session", 503)
+    await run(pool, client)
+    assert spec_state(conn, spec_id) == ("in_progress", None, owner)
+    assert task_state(conn, claimed) == ("in_progress", owner)
+    assert spec_starts_of(conn, spec_id) == []
+
+
+@pytest.mark.parametrize("change", ["step_claimed", "assignee_changed"])
+async def test_release_after_stale_snapshot_changes_nothing(pool, conn, change):
+    owner = str(uuid.uuid4())
+    spec_id, claimed, waiting = await working(pool, owner)
+    async with pool.connection() as c:
+        ((_, assignee, ended),) = await in_progress_specs(c)
+        newcomer = str(uuid.uuid4())
+        if change == "step_claimed":
+            await c.execute(
+                "UPDATE tasks SET status = 'in_progress', assignee_session = %s WHERE id = %s",
+                (newcomer, waiting),
+            )
+        else:
+            await c.execute(
+                "UPDATE specs SET assignee_session = %s WHERE id = %s", (newcomer, spec_id)
+            )
+        actor = Actor(kind="agent", slug="session_ended")
+        assert await release_in_progress(c, actor, spec_id, assignee, ended) is False
+    assert spec_state(conn, spec_id)[:2] == ("in_progress", None)
     assert task_state(conn, claimed) == ("in_progress", owner)
     assert spec_starts_of(conn, spec_id) == []

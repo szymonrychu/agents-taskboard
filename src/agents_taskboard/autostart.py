@@ -443,18 +443,29 @@ async def _requeue_orphaned(
 
 
 async def _release_abandoned(
-    pool: AsyncConnectionPool, working: list[tuple[int, list[str]]], sessions: list[Session]
+    pool: AsyncConnectionPool,
+    client: OrchestratorClient,
+    working: list[tuple[int, str | None, list[str]]],
+    sessions: list[Session],
 ) -> bool:
     """Return to approved every in_progress spec with no live session (assignee, step
     assignees, `spec-s-<id>-impl-*`), reopening the ended sessions' steps and queuing a resume
-    start (S-269)."""
+    start (S-269). Each candidate missing from the list is confirmed gone with
+    `running_session` first; any error leaves that spec for the next pass."""
     moved = False
-    for spec_id, candidates in working:
+    for spec_id, assignee, candidates in working:
         if live_in(sessions, spec_id, candidates) is not None:
             continue
-        async with pool.connection() as conn:
-            if await release_in_progress(conn, SESSION_ENDED_ACTOR, spec_id, candidates):
-                moved = True
+        try:
+            if any([await running_session(client, sid) is not None for sid in candidates]):
+                continue
+            async with pool.connection() as conn:
+                if await release_in_progress(
+                    conn, SESSION_ENDED_ACTOR, spec_id, assignee, candidates
+                ):
+                    moved = True
+        except Exception:
+            log.exception("releasing in_progress spec %s failed", spec_key(spec_id))
     return moved
 
 
@@ -488,7 +499,7 @@ async def run_queues(
         return changed
     alive = {str(s.id) for s in sessions if s.desired == "active"}
     # an empty list is no proof that every spec session ended: never release on it
-    if sessions and await _release_abandoned(pool, working, sessions):
+    if sessions and await _release_abandoned(pool, client, working, sessions):
         changed = True
     if await _requeue_orphaned(pool, nudged, alive):
         changed = True

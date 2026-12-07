@@ -103,7 +103,7 @@ async def test_concurrent_claims_transition_once_without_deadlock(
     assert (await spec(web_client, key))["status"] == "in_progress"
 
 
-async def test_claim_under_block_then_last_answer_approves_and_queues_start(
+async def test_claim_under_block_then_last_answer_queues_unblock_start(
     service_client, web_client, conn
 ):
     key, _ = await approved_with_steps(service_client, web_client)
@@ -113,8 +113,8 @@ async def test_claim_under_block_then_last_answer_approves_and_queues_start(
     await claim(service_client, key)
     assert view(await spec(web_client, key))[:2] == ("blocked", "in_progress")
     await answer(web_client, task, did)
-    assert view(await spec(web_client, key))[:2] == ("approved", None)
-    assert [s[:2] for s in starts(conn)] == [("approval", "new")]
+    assert view(await spec(web_client, key))[:2] == ("in_progress", None)
+    assert [s[0] for s in starts(conn)] == ["unblock"]
 
 
 async def test_nobody_sets_in_progress(service_client, web_client):

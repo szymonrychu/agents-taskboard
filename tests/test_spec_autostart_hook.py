@@ -307,3 +307,13 @@ async def test_last_answer_reapproves_previously_approved_spec(
     assert (await web_client.get(f"{SPECS}/{key}")).json()["status"] == "approved"
     assert len(_answer_approvals(conn, key)) == 2
     assert starts(conn)[-1] == (int(key[2:]), "new", 2)
+
+
+async def test_no_go_on_last_open_approval_leaves_spec_unapproved(service_client, web_client, conn):
+    key, task, _ = await _gate_spec(service_client, web_client, questions=0)
+    approval = (await ask_approval(service_client, task)).json()["id"]
+    r = await web_client.post(f"{TASKS}/{task}/decisions/{approval}/answer", json={"choice": 1})
+    assert r.status_code == 200, r.text
+    spec = (await web_client.get(f"{SPECS}/{key}")).json()
+    assert (spec["status"], spec["previous_status"]) == ("draft", None)
+    assert starts(conn) == [] and _answer_approvals(conn, key) == []

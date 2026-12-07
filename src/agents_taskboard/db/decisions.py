@@ -276,7 +276,8 @@ async def answer_decision(
         await notify_changed(conn, task_id)
         await _enqueue_answered(conn, task_id)
         if locked is not None:
-            await _after_answer(conn, locked, task_id, decision_id, asking_session)
+            go = kind == "question" or (isinstance(answer, dict) and answer.get("choice") == 0)
+            await _after_answer(conn, locked, task_id, decision_id, asking_session, go=go)
         return await get_decision(conn, USER, decision_id)
 
 
@@ -300,10 +301,13 @@ async def _after_answer(
     task_id: int,
     decision_id: int,
     asking_session: str,
+    *,
+    go: bool,
 ) -> None:
-    """S-78 approve on the last answered decision, else recompute the block (an unblock to
-    approved queues a start owned by the asking session)."""
-    if await approve_on_last_answer(conn, USER, spec, task_id, decision_id):
+    """S-78 approve on the last answered decision when it is a question or a Go approval (`go`),
+    else recompute the block (an unblock to approved queues a start owned by the asking
+    session); a No-go never approves."""
+    if go and await approve_on_last_answer(conn, USER, spec, task_id, decision_id):
         return
     await sync_blocked(conn, USER, spec["id"], owner_session=asking_session)
 

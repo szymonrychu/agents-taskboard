@@ -715,15 +715,14 @@ async def approve_on_last_answer(
     task_id: int,
     decision_id: int,
 ) -> bool:
-    """Approve the locked spec `spec` (a `lock_spec` row) after the user answered a decision
-    (question or approval) on `task_id`, also when it was approved before (S-269). Only for a
-    draft or review spec, or one blocked over draft, review or in_progress (in_progress resolves
-    to approved, so a fresh pickup runs), with documents, when the task is still linked to it and
-    is not a step and no decision on the spec is open. Event detail carries
+    """Approve the locked spec `spec` (a `lock_spec` row) after the user answered a question or
+    a Go approval on `task_id`, also when it was approved before (S-269). Only for a draft or
+    review spec (blocked over one too) with documents, when the task is still linked to it and is
+    not a step and no decision on the spec is open. Event detail carries
     `by: decisions_answered`; the event keeps `status.to == approved`."""
     spec_id = spec["id"]
     status = underlying(spec["status"], spec["previous_status"])
-    if status not in ("draft", "review", "in_progress") or await open_spec_decisions(conn, spec_id):
+    if status not in ("draft", "review") or await open_spec_decisions(conn, spec_id):
         return False
     cur = await conn.execute(
         "SELECT 1 FROM tasks WHERE id = %s AND spec_id = %s AND step IS NULL", (task_id, spec_id)

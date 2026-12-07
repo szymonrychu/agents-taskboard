@@ -789,9 +789,12 @@ async def _start_progress(
     await notify_spec_changed(conn, spec_id)
 
 
-async def in_progress_specs(conn: psycopg.AsyncConnection) -> list[tuple[int, list[str]]]:
-    """Every live spec whose status (under a block too) is in_progress, with the sessions that
-    may work on it: its assignee, then its step task assignees. (spec id, sessions)."""
+async def in_progress_specs(
+    conn: psycopg.AsyncConnection,
+) -> list[tuple[int, str | None, list[str]]]:
+    """Every live spec whose status (under a block too) is in_progress, with its assignee and the
+    sessions that may work on it: the assignee, then its step task assignees.
+    (spec id, assignee, sessions)."""
     cur = await conn.execute(
         "SELECT s.id, s.assignee_session, array_remove(array_agg(t.assignee_session"
         " ORDER BY t.step), NULL) FROM specs s"
@@ -800,18 +803,28 @@ async def in_progress_specs(conn: psycopg.AsyncConnection) -> list[tuple[int, li
         " GROUP BY s.id ORDER BY s.id"
     )
     return [
-        (spec_id, list(dict.fromkeys(s for s in (assignee, *steps) if s is not None)))
+        (
+            spec_id,
+            assignee,
+            list(dict.fromkeys(s for s in (assignee, *steps) if s is not None)),
+        )
         for spec_id, assignee, steps in await cur.fetchall()
     ]
 
 
 async def release_in_progress(
-    conn: psycopg.AsyncConnection, actor: Actor, spec_id: int, ended: list[str]
+    conn: psycopg.AsyncConnection,
+    actor: Actor,
+    spec_id: int,
+    assignee: str | None,
+    ended: list[str],
 ) -> bool:
     """Return an in_progress spec nobody works on any more to approved (S-269): the status
     under a block too, assignee cleared, the in_progress steps of the `ended` sessions open
     again with no assignee, one `spec_updated` event by `actor` and one `unblock` start (resume
-    from the plan). Status-guarded: False when the spec left in_progress meanwhile."""
+    from the plan). Guarded against the snapshot going stale: False when the spec left
+    in_progress, its assignee is no longer `assignee`, or a session outside `ended` holds one
+    of its in_progress steps."""
     from agents_taskboard.db.spec_starts import insert_start
 
     async with conn.transaction():
@@ -821,8 +834,12 @@ async def release_in_progress(
             " previous_status = CASE WHEN status = 'blocked' THEN 'approved' END,"
             " assignee_session = NULL, assignee_slug = NULL, updated_at = now()"
             " WHERE id = %s AND deleted_at IS NULL"
-            " AND coalesce(previous_status, status) = 'in_progress' RETURNING project",
-            (spec_id,),
+            " AND coalesce(previous_status, status) = 'in_progress'"
+            " AND assignee_session IS NOT DISTINCT FROM %s"
+            " AND NOT EXISTS (SELECT 1 FROM tasks WHERE spec_id = %s AND step IS NOT NULL"
+            " AND status = 'in_progress' AND assignee_session IS NOT NULL"
+            " AND assignee_session <> ALL(%s)) RETURNING project",
+            (spec_id, assignee, spec_id, ended),
         )
         row = await cur.fetchone()
         if row is None:
