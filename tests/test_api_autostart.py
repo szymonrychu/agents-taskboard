@@ -379,24 +379,31 @@ async def test_limits_patch_plain_agent_403_and_unchanged(service_client, conn):
 
 
 @pytest.mark.parametrize(
-    ("manageable", "known", "status"),
-    [(True, True, 200), (False, True, 403), (None, False, 403)],
+    ("who", "manageable", "known", "status", "code"),
+    [
+        ("agent", True, True, 200, None),
+        ("agent", False, True, 403, "not_manageable"),
+        ("agent", None, False, 404, "preset_not_found"),
+        ("user", None, False, 404, "preset_not_found"),
+    ],
 )
-async def test_limits_patch_superleader_preset_must_be_manageable(
-    service_client, fake_orch, conn, manageable, known, status
+async def test_limits_patch_preset_must_exist_and_superleader_manageable(
+    service_client, web_client, fake_orch, conn, who, manageable, known, status, code
 ):
     configure(conn, "a", 2, 80)
     preset = str(fake_orch.add_preset("p").id) if known else "00000000-0000-0000-0000-000000000000"
     if known:
         fake_orch.presets[preset]["superleader_manageable"] = manageable
-    r = await service_client.patch(
-        LIMITS, json={"project": "a", "preset_id": preset}, headers=agent()
-    )
+    body = {"project": "a", "preset_id": preset}
+    if who == "agent":
+        r = await service_client.patch(LIMITS, json=body, headers=agent())
+    else:
+        r = await web_client.patch(LIMITS, json=body)
     assert r.status_code == status, r.text
     stored = conn.execute("SELECT preset_id FROM project_settings WHERE project = 'a'").fetchone()
     assert stored == ((preset,) if status == 200 else (None,))
-    if status == 403:
-        assert r.json()["error"]["code"] == "not_manageable"
+    if code:
+        assert r.json()["error"]["code"] == code
 
 
 async def test_limits_patch_user_may_pick_any_preset_and_null_clears(
