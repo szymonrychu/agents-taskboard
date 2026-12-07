@@ -5,7 +5,9 @@ import json
 import httpx
 import pytest
 from helpers import SPECS, post_spec
-from test_api_tasks import agent, create
+from test_api_steps import make_spec as make_step_spec
+from test_api_steps import seed_steps
+from test_api_tasks import S1, S2, TASKS, agent, create
 from test_approvals import ask_approval
 from test_decisions import ask, dec_url
 
@@ -120,6 +122,7 @@ async def test_notifier_posts_body_and_marks_sent(service_client, pool, conn):
                 "task": None,
                 "actor_kind": "agent",
                 "detail": None,
+                "actor_session": S1,
             },
         )
     ]
@@ -188,3 +191,112 @@ async def test_chat_answered_ask_enqueues_decision_answered(service_client, conn
     assert r.status_code == 201, r.text
     (got,) = [e for e in events(conn) if e[0] == "decision_answered"]
     assert (got[2], got[3], got[4]) == (task["spec"], task["key"], "user")
+
+
+def task_events(conn) -> list[tuple]:
+    return conn.execute(
+        "SELECT project, task, actor_kind, actor_session, detail FROM hook_events"
+        " WHERE kind = 'task_updated' ORDER BY id"
+    ).fetchall()
+
+
+async def patch_task(client, key, headers, **changes):
+    r = await client.patch(f"{TASKS}/{key}", json={"version": 1, **changes}, headers=headers)
+    assert r.status_code == 200, r.text
+
+
+async def test_task_status_change_enqueues_one_task_updated(service_client, conn):
+    task = await create(service_client)
+    await patch_task(service_client, task["key"], agent(S2), status="in_progress", title="x")
+    project = conn.execute("SELECT project FROM tasks").fetchone()[0]
+    assert task_events(conn) == [(project, task["key"], "agent", S2, "status")]
+
+
+async def test_task_assignee_change_enqueues_assignee(service_client, conn):
+    task = await create(service_client)
+    await patch_task(service_client, task["key"], agent(S2), assignee_session=S2)
+    assert [(e[3], e[4]) for e in task_events(conn)] == [(S2, "assignee")]
+
+
+async def test_task_title_change_enqueues_fields(service_client, conn):
+    task = await create(service_client)
+    await patch_task(service_client, task["key"], agent(S2), title="other")
+    assert [(e[3], e[4]) for e in task_events(conn)] == [(S2, "fields")]
+
+
+async def test_unchanged_patch_enqueues_nothing(service_client, conn):
+    task = await create(service_client)
+    await patch_task(service_client, task["key"], agent(S2), title=task["title"])
+    assert task_events(conn) == []
+
+
+async def test_task_comment_by_user_enqueues_comment_without_session(
+    service_client, web_client, conn
+):
+    task = await create(service_client)
+    r = await web_client.post(f"{TASKS}/{task['key']}/comments", json={"body": "hi"})
+    assert r.status_code in (200, 201), r.text
+    assert [(e[2], e[3], e[4]) for e in task_events(conn)] == [("user", None, "comment")]
+
+
+async def test_step_claim_enqueues_status_with_actor_session(service_client, conn):
+    spec = await make_step_spec(service_client)
+    await seed_steps(service_client, spec)
+    before = len(task_events(conn))
+    r = await service_client.post(
+        f"{SPECS}/{spec}/steps/next", headers=agent(S2), json={"claim": True}
+    )
+    assert r.status_code == 200, r.text
+    assert [(e[2], e[3], e[4]) for e in task_events(conn)][before:] == [("agent", S2, "status")]
+
+
+def assignee_notices(conn) -> list[tuple]:
+    return conn.execute("SELECT session_id FROM notices WHERE reason = 'spec'").fetchall()
+
+
+async def spec_assigned_to(service_client, session: str) -> tuple[str, str]:
+    key = await make_step_spec(service_client)
+    task = (await create(service_client, spec=key))["key"]
+    r = await service_client.patch(
+        f"{SPECS}/{key}", json={"version": 1, "assignee_session": session}, headers=agent(session)
+    )
+    assert r.status_code == 200, r.text
+    return key, task
+
+
+async def test_user_spec_patch_notifies_assignee(service_client, web_client, conn):
+    key, _ = await spec_assigned_to(service_client, S2)
+    assert assignee_notices(conn) == []
+    r = await web_client.patch(f"{SPECS}/{key}", json={"version": 2, "title": "renamed"})
+    assert r.status_code == 200, r.text
+    assert assignee_notices(conn) == [(S2,)]
+
+
+async def test_answer_on_linked_task_notifies_assignee(service_client, web_client, conn):
+    key, task = await spec_assigned_to(service_client, S2)
+    first = await ask(service_client, task)
+    await ask(service_client, task, question="and then?")
+    r = await web_client.post(dec_url(task, first.json()["id"], "answer"), json={"choice": 0})
+    assert r.status_code == 200, r.text
+    assert assignee_notices(conn) == [(S2,)]
+
+
+async def test_answer_by_assignee_own_question_sends_no_spec_notice(
+    service_client, web_client, conn
+):
+    key, task = await spec_assigned_to(service_client, S1)
+    first = await ask(service_client, task, headers=agent(S1))
+    await ask(service_client, task, headers=agent(S1), question="and then?")
+    r = await web_client.post(dec_url(task, first.json()["id"], "answer"), json={"choice": 0})
+    assert r.status_code == 200, r.text
+    assert assignee_notices(conn) == []
+
+
+async def test_answer_that_approves_the_spec_sends_no_spec_notice(service_client, web_client, conn):
+    key, task = await spec_assigned_to(service_client, S2)
+    d = await ask(service_client, task)
+    r = await web_client.post(dec_url(task, d.json()["id"], "answer"), json={"choice": 0})
+    assert r.status_code == 200, r.text
+    status = (await web_client.get(f"{SPECS}/{key}")).json()["status"]
+    assert status == "approved"
+    assert assignee_notices(conn) == []
