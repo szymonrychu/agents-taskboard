@@ -20,6 +20,7 @@ from agents_common.orchestrator import (
     OrchestratorClient,
     OrchestratorError,
     OrchestratorUnavailable,
+    Session,
     UsageQuotaRefused,
 )
 from agents_common.runs import running_session
@@ -33,13 +34,14 @@ from agents_taskboard.db.project_settings import AutostartSettings, settings_for
 from agents_taskboard.db.spec_starts import SpecStart, SpecStartStore
 from agents_taskboard.db.specs import add_plain_comment as add_plain_spec_comment
 from agents_taskboard.db.specs import clear_assignee, spec_key, spec_owner
-from agents_taskboard.db.steps import gate_task_id
+from agents_taskboard.db.steps import gate_task_id, in_progress_specs, release_in_progress
 from agents_taskboard.db.tasks import add_comment
 from agents_taskboard.usage import UsageReading, usage_gate
 
 log = logging.getLogger(__name__)
 
 AUTOSTART_ACTOR = Actor(kind="agent", slug="taskboard-autostart")
+SESSION_ENDED_ACTOR = Actor(kind="agent", slug="session_ended")
 SPEC_TRIGGER = {"approval": "approved", "unblock": "unblocked"}
 
 
@@ -88,11 +90,18 @@ async def live_spec_session(
     for session_id in candidates:
         if await running_session(client, session_id) is not None:
             return session_id
+    return live_in(await client.list_sessions(), spec_id, [])
+
+
+def live_in(sessions: list[Session], spec_id: int, candidates: list[str]) -> str | None:
+    """`live_spec_session` over an already fetched session list: the first desired-active
+    candidate, else a desired-active `spec-s-<id>-impl-*` session, else None."""
+    alive = {str(s.id): s for s in sessions if s.desired == "active"}
+    for session_id in candidates:
+        if session_id in alive:
+            return session_id
     prefix = f"spec-s-{spec_id}-impl-"
-    for session in await client.list_sessions():
-        if session.slug.startswith(prefix) and session.desired == "active":
-            return str(session.id)
-    return None
+    return next((sid for sid, s in alive.items() if s.slug.startswith(prefix)), None)
 
 
 async def _attach(client: OrchestratorClient, session_id: str, start: SpecStart) -> int | None:
@@ -433,6 +442,33 @@ async def _requeue_orphaned(
     return moved
 
 
+async def _release_abandoned(
+    pool: AsyncConnectionPool,
+    client: OrchestratorClient,
+    working: list[tuple[int, str | None, list[str]]],
+    sessions: list[Session],
+) -> bool:
+    """Return to approved every in_progress spec with no live session (assignee, step
+    assignees, `spec-s-<id>-impl-*`), reopening the ended sessions' steps and queuing a resume
+    start (S-269). Each candidate missing from the list is confirmed gone with
+    `running_session` first; any error leaves that spec for the next pass."""
+    moved = False
+    for spec_id, assignee, candidates in working:
+        if live_in(sessions, spec_id, candidates) is not None:
+            continue
+        try:
+            if any([await running_session(client, sid) is not None for sid in candidates]):
+                continue
+            async with pool.connection() as conn:
+                if await release_in_progress(
+                    conn, SESSION_ENDED_ACTOR, spec_id, assignee, candidates
+                ):
+                    moved = True
+        except Exception:
+            log.exception("releasing in_progress spec %s failed", spec_key(spec_id))
+    return moved
+
+
 async def run_queues(
     pool: AsyncConnectionPool,
     client: OrchestratorClient,
@@ -448,7 +484,8 @@ async def run_queues(
     async with pool.connection() as conn:
         projects = await spec_starts.queued_projects(conn)
         nudged = await spec_starts.nudged_of_approved(conn)
-    if not projects and not nudged:
+        working = await in_progress_specs(conn)
+    if not projects and not nudged and not working:
         return changed
     try:
         sessions = await client.list_sessions()
@@ -461,6 +498,9 @@ async def run_queues(
                     await spec_starts.set_hold(conn, head.id, "orchestrator_unavailable")
         return changed
     alive = {str(s.id) for s in sessions if s.desired == "active"}
+    # an empty list is no proof that every spec session ended: never release on it
+    if sessions and await _release_abandoned(pool, client, working, sessions):
+        changed = True
     if await _requeue_orphaned(pool, nudged, alive):
         changed = True
         async with pool.connection() as conn:

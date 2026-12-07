@@ -4,6 +4,7 @@ import pytest
 from helpers import post_spec, post_task
 from test_api_steps import ask, make_spec
 from test_api_tasks import TASKS, agent
+from test_approvals import ask_approval
 from test_scope import ORCH, orchestrator
 
 from agents_taskboard.api.app import PREFIX
@@ -224,7 +225,7 @@ async def test_last_answer_on_gate_task_approves_and_starts(
 
 @pytest.mark.parametrize(
     "case",
-    ["other_open", "approved", "archived", "withdrawn", "step_task", "no_documents", "reapproved"],
+    ["other_open", "approved", "archived", "withdrawn", "step_task", "no_documents"],
 )
 async def test_answer_without_trigger_approves_nothing(service_client, web_client, conn, case):
     key, task, ids = await _gate_spec(
@@ -246,19 +247,6 @@ async def test_answer_without_trigger_approves_nothing(service_client, web_clien
     elif case == "no_documents":
         conn.execute("DELETE FROM spec_versions WHERE spec_id = %s", (sid,))
         assert (await _answer(web_client, task, ids[0])).status_code == 200
-    elif case == "reapproved":
-        assert (await _answer(web_client, task, ids[0])).status_code == 200
-        assert len(starts(conn)) == 1
-        r = await service_client.put(
-            f"{SPECS}/{key}/docs/plan.md",
-            json={"body": "again", "base_version": 1},
-            headers=agent(),
-        )
-        assert r.status_code in (200, 201), r.text
-        assert (await web_client.get(f"{SPECS}/{key}")).json()["status"] == "review"
-        before = len(starts(conn))
-        again = await ask(service_client, task, "later?")
-        assert (await _answer(web_client, task, again)).status_code == 200
     elif case == "step_task":
         assert (await _answer(web_client, task, ids[0])).status_code == 200
         conn.execute("UPDATE specs SET status = 'draft' WHERE id = %s", (sid,))
@@ -278,13 +266,12 @@ async def test_answer_without_trigger_approves_nothing(service_client, web_clien
     expected = {
         "approved": "approved",
         "archived": "archived",
-        "reapproved": "review",
         "other_open": "blocked",
     }.get(case, "draft")
     spec = conn.execute("SELECT status FROM specs WHERE id = %s", (sid,)).fetchone()[0]
     assert spec == expected
     assert len(starts(conn)) == before + (case == "approved")
-    if case not in ("step_task", "reapproved"):
+    if case != "step_task":
         assert _answer_approvals(conn, key) == []
 
 
@@ -298,3 +285,35 @@ async def test_last_answer_on_second_non_step_task_approves(service_client, web_
     assert (await _answer(web_client, second, d2)).status_code == 200
     assert (await web_client.get(f"{SPECS}/{key}")).json()["status"] == "approved"
     assert len(_answer_approvals(conn, key)) == 1 and len(starts(conn)) == 1
+
+
+@pytest.mark.parametrize("kind", ["question", "approval"])
+async def test_last_answer_reapproves_previously_approved_spec(
+    service_client, web_client, conn, kind
+):
+    key, task, (did,) = await _gate_spec(service_client, web_client)
+    assert (await _answer(web_client, task, did)).status_code == 200
+    conn.execute("UPDATE spec_starts SET status = 'handled', mode = 'started'")
+    r = await service_client.put(
+        f"{SPECS}/{key}/docs/plan.md", json={"body": "again", "base_version": 1}, headers=agent()
+    )
+    assert r.status_code in (200, 201), r.text
+    if kind == "question":
+        again = await ask(service_client, task, "later?")
+    else:
+        again = (await ask_approval(service_client, task)).json()["id"]
+    assert (await web_client.get(f"{SPECS}/{key}")).json()["status"] == "blocked"
+    assert (await _answer(web_client, task, again)).status_code == 200
+    assert (await web_client.get(f"{SPECS}/{key}")).json()["status"] == "approved"
+    assert len(_answer_approvals(conn, key)) == 2
+    assert starts(conn)[-1] == (int(key[2:]), "new", 2)
+
+
+async def test_no_go_on_last_open_approval_leaves_spec_unapproved(service_client, web_client, conn):
+    key, task, _ = await _gate_spec(service_client, web_client, questions=0)
+    approval = (await ask_approval(service_client, task)).json()["id"]
+    r = await web_client.post(f"{TASKS}/{task}/decisions/{approval}/answer", json={"choice": 1})
+    assert r.status_code == 200, r.text
+    spec = (await web_client.get(f"{SPECS}/{key}")).json()
+    assert (spec["status"], spec["previous_status"]) == ("draft", None)
+    assert starts(conn) == [] and _answer_approvals(conn, key) == []

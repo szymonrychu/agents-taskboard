@@ -671,19 +671,6 @@ async def open_spec_decisions(conn: psycopg.AsyncConnection, spec_id: int) -> li
     return list(await cur.fetchall())
 
 
-async def _open_questions(conn: psycopg.AsyncConnection, spec_id: int) -> bool:
-    """Any open question on the spec's open or in_progress linked tasks: what S-78 waits for
-    before it approves on the last answer (an open approval does not hold it back; it keeps the
-    approved spec blocked instead)."""
-    cur = await conn.execute(
-        "SELECT 1 FROM decisions d JOIN tasks t ON t.id = d.task_id WHERE t.spec_id = %s"
-        " AND t.status IN ('open', 'in_progress') AND d.status = 'open' AND d.kind = 'question'"
-        " LIMIT 1",
-        (spec_id,),
-    )
-    return await cur.fetchone() is not None
-
-
 async def record_spec_update(
     conn: psycopg.AsyncConnection,
     actor: Actor,
@@ -728,26 +715,19 @@ async def approve_on_last_answer(
     task_id: int,
     decision_id: int,
 ) -> bool:
-    """Approve the locked spec `spec` (a `lock_spec` row) after the user answered a question on
-    `task_id`. Only for a draft or review spec that was never approved before and has documents,
-    when the task is still linked to it and is not a step, and no question on its open or
-    in_progress linked tasks is open. Event detail carries `by: decisions_answered`; the event
-    keeps `status.to == approved`."""
+    """Approve the locked spec `spec` (a `lock_spec` row) after the user answered a question or
+    a Go approval on `task_id`, also when it was approved before (S-269). Only for a draft or
+    review spec (blocked over one too) with documents, when the task is still linked to it and is
+    not a step and no decision on the spec is open. Event detail carries
+    `by: decisions_answered`; the event keeps `status.to == approved`."""
     spec_id = spec["id"]
     status = underlying(spec["status"], spec["previous_status"])
-    if status not in ("draft", "review") or await _open_questions(conn, spec_id):
+    if status not in ("draft", "review") or await open_spec_decisions(conn, spec_id):
         return False
     cur = await conn.execute(
         "SELECT 1 FROM tasks WHERE id = %s AND spec_id = %s AND step IS NULL", (task_id, spec_id)
     )
     if await cur.fetchone() is None or not await list_documents(conn, spec_id):
-        return False
-    cur = await conn.execute(
-        "SELECT 1 FROM events WHERE spec_id = %s AND kind = 'spec_updated'"
-        " AND detail->'status'->>'to' = 'approved' LIMIT 1",
-        (spec_id,),
-    )
-    if await cur.fetchone() is not None:
         return False
     status_column = "previous_status" if spec["status"] == "blocked" else "status"
     await conn.execute(

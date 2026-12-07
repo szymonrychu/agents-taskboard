@@ -789,6 +789,84 @@ async def _start_progress(
     await notify_spec_changed(conn, spec_id)
 
 
+async def in_progress_specs(
+    conn: psycopg.AsyncConnection,
+) -> list[tuple[int, str | None, list[str]]]:
+    """Every live spec whose status (under a block too) is in_progress, with its assignee and the
+    sessions that may work on it: the assignee, then its step task assignees.
+    (spec id, assignee, sessions)."""
+    cur = await conn.execute(
+        "SELECT s.id, s.assignee_session, array_remove(array_agg(t.assignee_session"
+        " ORDER BY t.step), NULL) FROM specs s"
+        " LEFT JOIN tasks t ON t.spec_id = s.id AND t.step IS NOT NULL"
+        " WHERE s.deleted_at IS NULL AND coalesce(s.previous_status, s.status) = 'in_progress'"
+        " GROUP BY s.id ORDER BY s.id"
+    )
+    return [
+        (
+            spec_id,
+            assignee,
+            list(dict.fromkeys(s for s in (assignee, *steps) if s is not None)),
+        )
+        for spec_id, assignee, steps in await cur.fetchall()
+    ]
+
+
+async def release_in_progress(
+    conn: psycopg.AsyncConnection,
+    actor: Actor,
+    spec_id: int,
+    assignee: str | None,
+    ended: list[str],
+) -> bool:
+    """Return an in_progress spec nobody works on any more to approved (S-269): the status
+    under a block too, assignee cleared, the in_progress steps of the `ended` sessions open
+    again with no assignee, one `spec_updated` event by `actor` and one `unblock` start (resume
+    from the plan). Guarded against the snapshot going stale: False when the spec left
+    in_progress, its assignee is no longer `assignee`, or a session outside `ended` holds one
+    of its in_progress steps."""
+    from agents_taskboard.db.spec_starts import insert_start
+
+    async with conn.transaction():
+        cur = await conn.execute(
+            "UPDATE specs SET"
+            " status = CASE WHEN status = 'blocked' THEN status ELSE 'approved' END,"
+            " previous_status = CASE WHEN status = 'blocked' THEN 'approved' END,"
+            " assignee_session = NULL, assignee_slug = NULL, updated_at = now()"
+            " WHERE id = %s AND deleted_at IS NULL"
+            " AND coalesce(previous_status, status) = 'in_progress'"
+            " AND assignee_session IS NOT DISTINCT FROM %s"
+            " AND NOT EXISTS (SELECT 1 FROM tasks WHERE spec_id = %s AND step IS NOT NULL"
+            " AND status = 'in_progress' AND assignee_session IS NOT NULL"
+            " AND assignee_session <> ALL(%s)) RETURNING project",
+            (spec_id, assignee, spec_id, ended),
+        )
+        row = await cur.fetchone()
+        if row is None:
+            return False
+        cur = await conn.execute(
+            "UPDATE tasks SET status = 'open', assignee_session = NULL, version = version + 1,"
+            " updated_at = now() WHERE spec_id = %s AND step IS NOT NULL"
+            " AND status = 'in_progress' AND assignee_session = ANY(%s) RETURNING id",
+            (spec_id, ended),
+        )
+        for (task_id,) in await cur.fetchall():
+            await append_event(
+                conn, task_id, actor, "status_changed", {"from": "in_progress", "to": "open"}
+            )
+            await append_event(conn, task_id, actor, "updated", {"fields": ["assignee_session"]})
+            await notify_changed(conn, task_id)
+        detail = {
+            "fields": ["status", "assignee_session"],
+            "status": {"from": "in_progress", "to": "approved"},
+            "by": "session_ended",
+        }
+        event_id = await append_spec_event(conn, spec_id, actor, "spec_updated", detail)
+        await insert_start(conn, spec_id, event_id, row[0], trigger="unblock")
+        await notify_spec_changed(conn, spec_id)
+    return True
+
+
 async def gate_task_id(conn: psycopg.AsyncConnection, spec_id: int) -> int | None:
     """The spec's gate task: its lowest-id task that is not a step and not dropped (the
     improvement's own task, T-116 Q2 A)."""
