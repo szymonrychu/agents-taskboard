@@ -334,12 +334,17 @@ async def _answer_with(service_client, web_client, task, label, *, as_text):
     return did
 
 
-@pytest.mark.parametrize("as_text", [False, True])
 @pytest.mark.parametrize(
-    ("label", "archived"), [("Archive S-59 and drop T-419", True), ("Drop it", False)]
+    ("label", "as_text", "archived"),
+    [
+        ("Archive S-59 and drop T-419", False, True),
+        ("Archive S-59 and drop T-419", True, False),
+        ("Drop it", False, False),
+        ("Drop it", True, False),
+    ],
 )
 async def test_archive_or_drop_answer_never_approves(
-    service_client, web_client, conn, label, archived, as_text
+    service_client, web_client, conn, label, as_text, archived
 ):
     key, task, (first,) = await _gate_spec(service_client, web_client)
     await _answer(web_client, task, first)  # approves; reset to a never-approved spec

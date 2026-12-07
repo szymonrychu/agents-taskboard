@@ -303,11 +303,15 @@ async def _enqueue_answered(conn: psycopg.AsyncConnection, task_id: int) -> None
 
 
 def _answer_verb(answer: Any) -> str | None:
-    """`archive` or `drop` when the stored answer (`{choice, label}` or `{text}`) starts with it."""
+    """`archive` when a chosen option's label starts with it; `drop` for any other answer whose
+    label (else text) starts with archive or drop, which only skips the approval (S-264)."""
     if not isinstance(answer, dict):
         return None
-    text = str(answer.get("label") or answer.get("text") or "").strip().lower()
-    return next((v for v in ("archive", "drop") if text.startswith(v)), None)
+    label = str(answer.get("label") or "").strip().lower()
+    text = label or str(answer.get("text") or "").strip().lower()
+    if label.startswith("archive"):
+        return "archive"
+    return "drop" if text.startswith(("archive", "drop")) else None
 
 
 async def _archive_on_answer(
