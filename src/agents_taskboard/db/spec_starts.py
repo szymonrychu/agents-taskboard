@@ -267,9 +267,8 @@ async def nudged_of_approved(conn: psycopg.AsyncConnection) -> list[tuple[int, i
         " AND NOT EXISTS (SELECT 1 FROM events e JOIN decisions d"
         "   ON d.id = (e.detail->>'decision_id')::bigint"
         "   WHERE e.id = st.approval_event_id AND e.detail->>'by' = 'decisions_answered'"
-        "   AND lower(ltrim(coalesce(nullif(d.answer->>'label', ''), d.answer->>'text', ''),"
-        "   E' \\t\\r\\n'))"
-        "   ~ '^(archive|drop)')"
+        "   AND coalesce(nullif(btrim(d.answer->>'label', E' \\t\\r\\n\\f\\v'), ''),"
+        "   d.answer->>'text', '') ~* '^\\s*(archive|drop)')"
         " ORDER BY st.id"
     )
     return [tuple(r) for r in await cur.fetchall()]

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import re
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Any, Literal
@@ -302,16 +303,20 @@ async def _enqueue_answered(conn: psycopg.AsyncConnection, task_id: int) -> None
     )
 
 
+_VERB = re.compile(r"\s*(archive|drop)", re.IGNORECASE | re.ASCII)
+
+
 def _answer_verb(answer: Any) -> str | None:
     """`archive` when a chosen option's label starts with it; `drop` for any other answer whose
     label (else text) starts with archive or drop, which only skips the approval (S-264)."""
     if not isinstance(answer, dict):
         return None
-    label = str(answer.get("label") or "").strip().lower()
-    text = label or str(answer.get("text") or "").strip().lower()
-    if label.startswith("archive"):
-        return "archive"
-    return "drop" if text.startswith(("archive", "drop")) else None
+    label = str(answer.get("label") or "").strip(" \t\r\n\f\v")
+    chosen = label or str(answer.get("text") or "")
+    match = _VERB.match(chosen)
+    if match is None:
+        return None
+    return "archive" if label and match[1].lower() == "archive" else "drop"
 
 
 async def _archive_on_answer(
