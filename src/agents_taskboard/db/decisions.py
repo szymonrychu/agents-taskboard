@@ -18,7 +18,7 @@ from psycopg.rows import class_row, dict_row
 from psycopg.types.json import Jsonb
 
 from agents_taskboard.api.actors import Actor
-from agents_taskboard.db.blocked import lock_task_spec, sync_blocked
+from agents_taskboard.db.blocked import lock_task_spec, sync_blocked, underlying
 from agents_taskboard.db.events import append_event, notify_changed
 from agents_taskboard.db.hook_events import enqueue_hook_event
 from agents_taskboard.db.notices import enqueue_approval_notice, enqueue_decision_notice
@@ -28,6 +28,7 @@ from agents_taskboard.db.specs import (
     approve_on_last_answer,
     lock_spec,
     notify_owner,
+    record_spec_update,
     spec_key,
 )
 from agents_taskboard.db.tasks import BadCursor, task_key, task_url, touch_task
@@ -283,7 +284,7 @@ async def answer_decision(
         await _enqueue_answered(conn, task_id)
         if locked is not None:
             go = kind == "question" or (isinstance(answer, dict) and answer.get("choice") == 0)
-            await _after_answer(conn, locked, task_id, decision_id, asking_session, go=go)
+            await _after_answer(conn, locked, task_id, decision_id, asking_session, answer, go=go)
         return await get_decision(conn, USER, decision_id)
 
 
@@ -301,19 +302,63 @@ async def _enqueue_answered(conn: psycopg.AsyncConnection, task_id: int) -> None
     )
 
 
+def _answer_verb(answer: Any) -> str | None:
+    """`archive` or `drop` when the stored answer (`{choice, label}` or `{text}`) starts with it."""
+    if not isinstance(answer, dict):
+        return None
+    text = str(answer.get("label") or answer.get("text") or "").strip().lower()
+    return next((v for v in ("archive", "drop") if text.startswith(v)), None)
+
+
+async def _archive_on_answer(
+    conn: psycopg.AsyncConnection, spec: dict[str, Any], decision_id: int
+) -> bool:
+    """Archive the locked draft or review spec the user answered "Archive ..." on and drop its
+    open linked tasks, each event citing the decision. No start is queued (S-264)."""
+    spec_id = spec["id"]
+    old = underlying(spec["status"], spec["previous_status"])
+    if old not in ("draft", "review"):
+        return False
+    await conn.execute(
+        "UPDATE specs SET status = 'archived', previous_status = NULL, version = version + 1,"
+        " updated_at = now() WHERE id = %s",
+        (spec_id,),
+    )
+    cause = {"by": "decisions_answered", "decision_id": decision_id}
+    cur = await conn.execute(
+        "UPDATE tasks t SET status = 'dropped', version = version + 1, updated_at = now()"
+        " FROM (SELECT id, status FROM tasks WHERE spec_id = %s"
+        " AND status NOT IN ('done', 'dropped')"
+        " ORDER BY id FOR UPDATE) o WHERE t.id = o.id RETURNING t.id, o.status",
+        (spec_id,),
+    )
+    for task_id, was in sorted(await cur.fetchall()):
+        await append_event(
+            conn, task_id, USER, "status_changed", {"from": was, "to": "dropped", **cause}
+        )
+        await notify_changed(conn, task_id)
+    detail = {"fields": ["status"], "status": {"from": old, "to": "archived"}, **cause}
+    await record_spec_update(conn, USER, spec_id, spec, detail, approved=False)
+    return True
+
+
 async def _after_answer(
     conn: psycopg.AsyncConnection,
     spec: dict[str, Any],
     task_id: int,
     decision_id: int,
     asking_session: str,
+    answer: Any,
     *,
     go: bool,
 ) -> None:
     """S-78 approve on the last answered decision when it is a question or a Go approval (`go`),
     else recompute the block (an unblock to approved queues a start owned by the asking
-    session); a No-go never approves."""
-    if go and await approve_on_last_answer(conn, USER, spec, task_id, decision_id):
+    session); a No-go never approves, nor does an archive or drop answer (S-264)."""
+    verb = _answer_verb(answer)
+    if verb == "archive" and await _archive_on_answer(conn, spec, decision_id):
+        return
+    if go and verb is None and await approve_on_last_answer(conn, USER, spec, task_id, decision_id):
         return
     moved = await sync_blocked(conn, USER, spec["id"], owner_session=asking_session)
     if moved is not None and moved.to_status in ("approved", "in_progress"):

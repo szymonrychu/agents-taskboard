@@ -8,6 +8,7 @@ from test_approvals import ask_approval
 from test_scope import ORCH, orchestrator
 
 from agents_taskboard.api.app import PREFIX
+from agents_taskboard.db.spec_starts import nudged_of_approved
 from agents_taskboard.projects import ProjectLookup
 
 SPECS = f"{PREFIX}/specs"
@@ -317,3 +318,59 @@ async def test_no_go_on_last_open_approval_leaves_spec_unapproved(service_client
     spec = (await web_client.get(f"{SPECS}/{key}")).json()
     assert (spec["status"], spec["previous_status"]) == ("draft", None)
     assert starts(conn) == [] and _answer_approvals(conn, key) == []
+
+
+async def _answer_with(service_client, web_client, task, label, *, as_text):
+    body = {
+        "question": "Fate?",
+        "options": [{"label": label, "recommended": True}, {"label": "Keep"}],
+    }
+    r = await service_client.post(f"{TASKS}/{task}/decisions", json=body, headers=agent())
+    assert r.status_code == 201, r.text
+    did = r.json()["id"]
+    answer = {"text": f" {label}"} if as_text else {"choice": 0}
+    r = await web_client.post(f"{TASKS}/{task}/decisions/{did}/answer", json=answer)
+    assert r.status_code == 200, r.text
+    return did
+
+
+@pytest.mark.parametrize("as_text", [False, True])
+@pytest.mark.parametrize(
+    ("label", "archived"), [("Archive S-59 and drop T-419", True), ("Drop it", False)]
+)
+async def test_archive_or_drop_answer_never_approves(
+    service_client, web_client, conn, label, archived, as_text
+):
+    key, task, (first,) = await _gate_spec(service_client, web_client)
+    await _answer(web_client, task, first)  # approves; reset to a never-approved spec
+    conn.execute("DELETE FROM spec_starts")
+    conn.execute("UPDATE specs SET status = 'draft'")
+    did = await _answer_with(service_client, web_client, task, label, as_text=as_text)
+    spec = (await web_client.get(f"{SPECS}/{key}")).json()
+    assert starts(conn) == []
+    if not archived:
+        assert (spec["status"], spec["previous_status"]) == ("draft", None)
+        return
+    assert spec["status"] == "archived"
+    assert conn.execute(
+        "SELECT status FROM tasks WHERE spec_id = %s", (int(key[2:]),)
+    ).fetchall() == [("dropped",)]
+    detail = conn.execute(
+        "SELECT detail FROM events WHERE spec_id = %s AND kind = 'spec_updated'"
+        " AND detail->>'by' = 'decisions_answered' ORDER BY id DESC",
+        (int(key[2:]),),
+    ).fetchone()[0]
+    assert detail["status"]["to"] == "archived" and detail["decision_id"] == did
+
+
+async def test_nudged_of_approved_skips_archive_answer_approval(
+    service_client, web_client, conn, pool
+):
+    key, task, (did,) = await _gate_spec(service_client, web_client)
+    await _answer(web_client, task, did)
+    conn.execute('UPDATE decisions SET answer = \'{"text": "Archive it"}\'')
+    conn.execute(
+        "UPDATE spec_starts SET status = 'handled', mode = 'nudged', owner_session = %s", (OWNER,)
+    )
+    async with pool.connection() as c:
+        assert await nudged_of_approved(c) == []
