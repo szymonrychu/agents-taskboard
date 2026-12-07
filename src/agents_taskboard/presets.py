@@ -1,5 +1,6 @@
 """Preset capture for new specs (S-51 Q4, S-269): the preset of the creating session, else none.
-Never raises: an orchestrator failure gives None."""
+of_session and for_new_spec never raise: an orchestrator failure gives None. The preset checks
+(exists) raise the orchestrator errors for the caller to map."""
 
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ from agents_common.orchestrator import (
     OrchestratorClient,
     OrchestratorError,
     OrchestratorUnavailable,
+    Preset,
 )
 
 log = logging.getLogger(__name__)
@@ -40,3 +42,11 @@ class PresetLookup:
         if session_id is None:
             return None
         return await self.of_session(session_id)
+
+    async def get(self, preset_id: str) -> Preset | None:
+        """The preset, or None when the orchestrator does not know it. An orchestrator failure
+        raises."""
+        try:
+            return await self._client.get_preset(preset_id)
+        except NotFound:
+            return None

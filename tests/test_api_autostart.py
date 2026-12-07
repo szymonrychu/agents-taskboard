@@ -1,12 +1,16 @@
 """Spec start queue, project autostart settings and trigger state routes (S-51 Q6, Q13, Q15)."""
 
+import httpx
 import pytest
+from agents_common.fake_orchestrator import FakeOrchestrator
+from agents_common.orchestrator import OrchestratorClient
 from test_api_specs import make_spec
 from test_api_tasks import S1, S2, agent
 from test_scope import ORCH, orchestrator
 
 from agents_taskboard.api import schemas
 from agents_taskboard.api.app import PREFIX
+from agents_taskboard.presets import PresetLookup
 from agents_taskboard.projects import ProjectLookup
 
 SPECS = f"{PREFIX}/specs"
@@ -21,6 +25,19 @@ def autostart(project: str = "a") -> str:
 def fake_projects(service_client, web_client, delegate_client):
     for client in (service_client, web_client, delegate_client):
         client.app.state.projects = ProjectLookup(ORCH, "t", transport=orchestrator())
+
+
+@pytest.fixture
+async def fake_orch(service_client, web_client, delegate_client):
+    fake = FakeOrchestrator()
+    client = OrchestratorClient(
+        "http://orch.test", fake.token, transport=httpx.ASGITransport(app=fake.app)
+    )
+    lookup = PresetLookup(client)
+    for c in (service_client, web_client, delegate_client):
+        c.app.state.presets = lookup
+    yield fake
+    await lookup.aclose()
 
 
 _event = iter(range(1000, 100000))
@@ -361,6 +378,48 @@ async def test_limits_patch_plain_agent_403_and_unchanged(service_client, conn):
     assert settings_row(conn)[:3] == (True, 2, 80)
 
 
+@pytest.mark.parametrize(
+    ("who", "manageable", "known", "status", "code"),
+    [
+        ("agent", True, True, 200, None),
+        ("agent", False, True, 403, "not_manageable"),
+        ("agent", None, False, 404, "preset_not_found"),
+        ("user", None, False, 404, "preset_not_found"),
+    ],
+)
+async def test_limits_patch_preset_must_exist_and_superleader_manageable(
+    service_client, web_client, fake_orch, conn, who, manageable, known, status, code
+):
+    configure(conn, "a", 2, 80)
+    preset = str(fake_orch.add_preset("p").id) if known else "00000000-0000-0000-0000-000000000000"
+    if known:
+        fake_orch.presets[preset]["superleader_manageable"] = manageable
+    body = {"project": "a", "preset_id": preset}
+    if who == "agent":
+        r = await service_client.patch(LIMITS, json=body, headers=agent())
+    else:
+        r = await web_client.patch(LIMITS, json=body)
+    assert r.status_code == status, r.text
+    stored = conn.execute("SELECT preset_id FROM project_settings WHERE project = 'a'").fetchone()
+    assert stored == ((preset,) if status == 200 else (None,))
+    if code:
+        assert r.json()["error"]["code"] == code
+
+
+async def test_limits_patch_user_may_pick_any_preset_and_null_clears(
+    web_client, service_client, fake_orch, conn
+):
+    configure(conn, "a", 2, 80)
+    preset = str(fake_orch.add_preset("p").id)
+    r = await web_client.patch(LIMITS, json={"project": "a", "preset_id": preset})
+    assert r.status_code == 200, r.text
+    r = await service_client.patch(
+        LIMITS, json={"project": "a", "preset_id": None}, headers=agent()
+    )
+    assert r.status_code == 200, r.text
+    assert conn.execute("SELECT preset_id FROM project_settings").fetchone() == (None,)
+
+
 async def test_limits_patch_by_user_on_every_listener(web_client, delegate_client, conn):
     configure(conn, "a", 2, 80)
     r = await web_client.patch(LIMITS, json={"project": "a", "enabled": False})
@@ -416,8 +475,10 @@ async def test_put_without_enabled_keeps_it_and_with_enabled_sets_it(web_client,
 
 
 async def test_project_preset_is_set_kept_and_cleared_through_put_and_patch(
-    web_client, service_client, conn
+    web_client, service_client, fake_orch, conn
 ):
+    second = str(fake_orch.add_preset("p-2").id)
+    fake_orch.presets[second]["superleader_manageable"] = True
     r = await web_client.put(
         autostart(), json={"max_active_sessions": 2, "max_usage_pct": 70, "preset_id": "p-1"}
     )
@@ -425,10 +486,10 @@ async def test_project_preset_is_set_kept_and_cleared_through_put_and_patch(
     r = await web_client.put(autostart(), json={"max_active_sessions": 3, "max_usage_pct": 70})
     assert r.json()["preset_id"] == "p-1"
     r = await service_client.patch(
-        LIMITS, json={"project": "a", "preset_id": "p-2"}, headers=agent()
+        LIMITS, json={"project": "a", "preset_id": second}, headers=agent()
     )
-    assert r.json()["preset_id"] == "p-2"
-    assert (await web_client.get(autostart())).json()["preset_id"] == "p-2"
+    assert r.json()["preset_id"] == second
+    assert (await web_client.get(autostart())).json()["preset_id"] == second
     r = await service_client.patch(
         LIMITS, json={"project": "a", "preset_id": None}, headers=agent()
     )

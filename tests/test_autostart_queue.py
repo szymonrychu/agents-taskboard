@@ -699,10 +699,11 @@ async def test_in_progress_spec_of_ended_session_returns_to_approved(
     spec_id, claimed, waiting = await working(pool, owner, blocked)
     assert await run(pool, client) is True
     expected = ("blocked", "approved", None) if blocked else ("approved", None, None)
+    starts = [] if blocked else [("unblock", "new")]  # a blocked spec starts at unblock (S-140)
     assert spec_state(conn, spec_id) == expected
     assert task_state(conn, claimed) == ("open", None)
     assert task_state(conn, waiting) == ("open", None)
-    assert spec_starts_of(conn, spec_id) == [("unblock", "new")]
+    assert spec_starts_of(conn, spec_id) == starts
     (detail,) = events(conn, spec_id, "spec_updated")
     assert detail["by"] == "session_ended" and detail["status"]["to"] == "approved"
     assert await run(pool, client) is False

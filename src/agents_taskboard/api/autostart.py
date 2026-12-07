@@ -11,6 +11,7 @@ from collections.abc import Callable
 from typing import Annotated, Any
 
 import psycopg
+from agents_common.orchestrator import OrchestratorError, OrchestratorUnavailable
 from fastapi import APIRouter, Depends, Request, Response
 
 from agents_taskboard.api.actors import DEFAULT_PROJECT, Actor
@@ -94,6 +95,23 @@ def settings_view(found: settings_repo.AutostartSettings) -> dict[str, Any]:
     }
 
 
+async def require_valid_preset(request: Request, preset_id: str, actor: Actor) -> None:
+    """The default preset must exist for every actor; a superleader may only choose presets the
+    user marked superleader_manageable (the orchestrator refuses it session creation from any
+    other, decision 388) and the taskboard starts sessions with service credentials, so it checks
+    the same at the choice."""
+    try:
+        preset = await request.app.state.presets.get(preset_id)
+    except (OrchestratorError, OrchestratorUnavailable):
+        raise ApiError(
+            503, "upstream_unavailable", "the orchestrator cannot validate the preset"
+        ) from None
+    if preset is None:
+        raise ApiError(404, "preset_not_found", "the orchestrator does not know the preset")
+    if actor.is_superleader and not preset.superleader_manageable:
+        raise ApiError(403, "not_manageable", "the preset is not manageable by a superleader")
+
+
 def _add_queue_routes(router: APIRouter, actor_dep: Callable[..., Actor]) -> None:
     ActorDep = Annotated[Actor, Depends(actor_dep)]
 
@@ -112,6 +130,8 @@ def _add_queue_routes(router: APIRouter, actor_dep: Callable[..., Actor]) -> Non
         if body.project != DEFAULT_PROJECT:
             await request.app.state.projects.require_active(body.project)
         changes = body.model_dump(exclude_unset=True, exclude={"project"})
+        if changes.get("preset_id") is not None:
+            await require_valid_preset(request, changes["preset_id"], actor)
         async with pool_of(request).connection() as conn:
             await settings_repo.patch_settings(conn, body.project, changes, updated_by_of(actor))
             (queue,) = await project_queues(conn, actor, body.project)
