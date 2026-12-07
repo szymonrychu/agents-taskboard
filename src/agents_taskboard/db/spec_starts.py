@@ -31,6 +31,8 @@ HOLD_REASONS = (
     "usage_unknown",
     "usage_refused",
     "orchestrator_unavailable",
+    "no_preset",
+    "preset_not_found",
 )
 
 
@@ -94,6 +96,12 @@ async def _project_of(conn: psycopg.AsyncConnection, start_id: int) -> str | Non
     cur = await conn.execute("SELECT project FROM spec_starts WHERE id = %s", (start_id,))
     row = await cur.fetchone()
     return row[0] if row else None
+
+
+async def _project_and_spec(conn: psycopg.AsyncConnection, start_id: int) -> tuple[str, int] | None:
+    cur = await conn.execute("SELECT project, spec_id FROM spec_starts WHERE id = %s", (start_id,))
+    row = await cur.fetchone()
+    return (row[0], row[1]) if row else None
 
 
 async def insert_start(
@@ -205,23 +213,45 @@ async def mark_nudged(
     return cur.rowcount == 1
 
 
+async def _open_slot(conn: psycopg.AsyncConnection, project: str, spec_id: int) -> int:
+    """Make room in the project's queue for `spec_id` in S-id order and return its position: just
+    after the last queued row of a lower spec, later rows shift down by one. Caller holds the
+    queue lock. A manual move stands until the next insert (the slot follows stored positions)."""
+    cur = await conn.execute(
+        "SELECT coalesce(max(position), 0) + 1 FROM spec_starts"
+        " WHERE project = %s AND status = 'queued' AND spec_id < %s",
+        (project, spec_id),
+    )
+    position = (await cur.fetchone())[0]
+    await conn.execute(
+        "UPDATE spec_starts SET position = position + 1, updated_at = now()"
+        " WHERE project = %s AND status = 'queued' AND position >= %s",
+        (project, position),
+    )
+    return position
+
+
 async def enqueue(
     conn: psycopg.AsyncConnection, start_id: int, owner_session: str | None
 ) -> int | None:
-    """Append a `new` row to the end of its project's queue; returns the position."""
-    project = await _project_of(conn, start_id)
-    if project is None:
+    """Queue a `new` row at its S-id place in its project's queue; returns the position."""
+    found = await _project_and_spec(conn, start_id)
+    if found is None:
         return None
+    project, spec_id = found
     await lock_queue(conn, project)
     cur = await conn.execute(
-        "UPDATE spec_starts SET status = 'queued', owner_session = %s, updated_at = now(),"
-        " position = (SELECT coalesce(max(position), 0) + 1 FROM spec_starts"
-        "             WHERE project = %s AND status = 'queued')"
-        " WHERE id = %s AND status = 'new' RETURNING position",
-        (owner_session, project, start_id),
+        "SELECT 1 FROM spec_starts WHERE id = %s AND status = 'new'", (start_id,)
     )
-    row = await cur.fetchone()
-    return row[0] if row else None
+    if await cur.fetchone() is None:
+        return None
+    position = await _open_slot(conn, project, spec_id)
+    await conn.execute(
+        "UPDATE spec_starts SET status = 'queued', owner_session = %s, position = %s,"
+        " updated_at = now() WHERE id = %s",
+        (owner_session, position, start_id),
+    )
+    return position
 
 
 async def nudged_of_approved(conn: psycopg.AsyncConnection) -> list[tuple[int, int, str, str]]:
@@ -242,20 +272,25 @@ async def nudged_of_approved(conn: psycopg.AsyncConnection) -> list[tuple[int, i
 async def requeue_nudged(
     conn: psycopg.AsyncConnection, start_id: int, spec_id: int, project: str
 ) -> bool:
-    """Put a nudged row back at the tail of its queue (status-guarded) while the spec is
+    """Put a nudged row back at its S-id place in its queue (status-guarded) while the spec is
     still approved."""
     await lock_queue(conn, project)
     cur = await conn.execute(
-        "UPDATE spec_starts SET status = 'queued', mode = NULL, message_id = NULL, error = NULL,"
-        " hold_reason = NULL, finished_at = NULL, updated_at = now(),"
-        " position = (SELECT coalesce(max(position), 0) + 1 FROM spec_starts"
-        "             WHERE project = %s AND status = 'queued')"
-        " WHERE id = %s AND status = 'handled' AND mode = 'nudged'"
-        " AND EXISTS (SELECT 1 FROM specs WHERE id = %s"
-        "             AND coalesce(previous_status, status) = 'approved')",
-        (project, start_id, spec_id),
+        "SELECT 1 FROM spec_starts st WHERE st.id = %s AND st.status = 'handled'"
+        " AND st.mode = 'nudged' AND EXISTS (SELECT 1 FROM specs WHERE id = %s"
+        "   AND coalesce(previous_status, status) = 'approved') FOR UPDATE",
+        (start_id, spec_id),
     )
-    return cur.rowcount == 1
+    if await cur.fetchone() is None:
+        return False
+    position = await _open_slot(conn, project, spec_id)
+    await conn.execute(
+        "UPDATE spec_starts SET status = 'queued', mode = NULL, message_id = NULL, error = NULL,"
+        " hold_reason = NULL, finished_at = NULL, updated_at = now(), position = %s"
+        " WHERE id = %s",
+        (position, start_id),
+    )
+    return True
 
 
 async def retry_later(
@@ -285,7 +320,8 @@ async def queued_projects(conn: psycopg.AsyncConnection) -> list[str]:
 
 async def queue_head(conn: psycopg.AsyncConnection, project: str) -> SpecStart | None:
     cur = await conn.execute(
-        f"{_SELECT} WHERE project = %s AND status = 'queued' ORDER BY position LIMIT 1",
+        f"{_SELECT} WHERE project = %s AND status = 'queued'"
+        " ORDER BY position, spec_id, id LIMIT 1",
         (project,),
     )
     row = await cur.fetchone()

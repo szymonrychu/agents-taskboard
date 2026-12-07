@@ -62,6 +62,7 @@ async def test_settings_get_unconfigured_returns_nulls(web_client):
         "max_active_sessions": None,
         "max_usage_pct": None,
         "enabled": False,
+        "preset_id": None,
         "configured": False,
         "updated_at": None,
     }
@@ -412,3 +413,24 @@ async def test_put_without_enabled_keeps_it_and_with_enabled_sets_it(web_client,
     assert [(p["project"], p["enabled"], p["state"]) for p in states] == [("a", False, "off")]
     r = await web_client.put(autostart("b"), json={"max_active_sessions": 1, "max_usage_pct": 5})
     assert r.json()["enabled"] is False
+
+
+async def test_project_preset_is_set_kept_and_cleared_through_put_and_patch(
+    web_client, service_client, conn
+):
+    r = await web_client.put(
+        autostart(), json={"max_active_sessions": 2, "max_usage_pct": 70, "preset_id": "p-1"}
+    )
+    assert r.json()["preset_id"] == "p-1"
+    r = await web_client.put(autostart(), json={"max_active_sessions": 3, "max_usage_pct": 70})
+    assert r.json()["preset_id"] == "p-1"
+    r = await service_client.patch(
+        LIMITS, json={"project": "a", "preset_id": "p-2"}, headers=agent()
+    )
+    assert r.json()["preset_id"] == "p-2"
+    assert (await web_client.get(autostart())).json()["preset_id"] == "p-2"
+    r = await service_client.patch(
+        LIMITS, json={"project": "a", "preset_id": None}, headers=agent()
+    )
+    assert r.json()["preset_id"] is None
+    assert conn.execute("SELECT preset_id FROM project_settings").fetchone() == (None,)

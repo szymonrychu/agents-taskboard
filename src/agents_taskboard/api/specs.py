@@ -192,7 +192,7 @@ def build_spec_router(actor_dep: Callable[..., Actor], *, user_routes: bool) -> 
                         " mermaid block in plan.md",
                         {"missing": missing},
                     )
-                preset_id = await request.app.state.presets.for_new_spec(actor.session_id, project)
+                preset_id = await request.app.state.presets.for_new_spec(actor.session_id)
             async with pool_of(request).connection() as conn:
                 spec, created = await repo.create_spec(
                     conn,

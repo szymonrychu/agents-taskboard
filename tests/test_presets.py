@@ -37,28 +37,17 @@ async def test_of_session_unknown_is_none(lookup):
     assert await lookup.of_session(SID) is None
 
 
-async def test_project_default_needs_is_default_and_project(fake, lookup):
-    fake.add_project("other", "Other")
-    fake.add_preset("plain", project="default")
-    fake.add_preset("elsewhere", is_default=True, project="other")
-    assert await lookup.project_default("default") is None
-    ref = fake.add_preset("def", is_default=True, project="default")
-    assert await lookup.project_default("default") == str(ref.id)
-
-
-async def test_for_new_spec_falls_back_to_project_default(fake, lookup):
+async def test_for_new_spec_is_the_creating_sessions_preset_only(fake, lookup):
     own = fake.add_preset("own")
-    default = fake.add_preset("def", is_default=True)
+    fake.add_preset("def", is_default=True)
     add_session(fake, str(own.id))
-    assert await lookup.for_new_spec(SID, "default") == str(own.id)
-    assert await lookup.for_new_spec(None, "default") == str(default.id)
+    assert await lookup.for_new_spec(SID) == str(own.id)
+    assert await lookup.for_new_spec(None) is None
     add_session(fake, None)
-    assert await lookup.for_new_spec(SID, "default") == str(default.id)
+    assert await lookup.for_new_spec(SID) is None
 
 
 async def test_orchestrator_down_gives_none(fake, lookup):
     add_session(fake, str(fake.add_preset("p").id))
     fake.fail_next("get_session", 503)
     assert await lookup.of_session(SID) is None
-    fake.fail_next("list_presets", 503)
-    assert await lookup.project_default("default") is None

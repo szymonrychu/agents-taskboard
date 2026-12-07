@@ -70,6 +70,7 @@ async def project_queues(
                 "max_active_sessions": found.max_active_sessions if found else None,
                 "max_usage_pct": found.max_usage_pct if found else None,
                 "enabled": found.enabled if found else False,
+                "preset_id": found.preset_id if found else None,
                 "state": state,
                 "items": queue,
             }
@@ -87,6 +88,7 @@ def settings_view(found: settings_repo.AutostartSettings) -> dict[str, Any]:
         "max_active_sessions": found.max_active_sessions,
         "max_usage_pct": found.max_usage_pct,
         "enabled": found.enabled,
+        "preset_id": found.preset_id,
         "configured": found.configured,
         "updated_at": found.updated_at,
     }
@@ -181,12 +183,14 @@ def _add_user_routes(router: APIRouter, actor_dep: Callable[..., Actor]) -> None
     ) -> dict[str, Any]:
         if slug != DEFAULT_PROJECT:
             await request.app.state.projects.require_active(slug)
-        changes: dict[str, bool | int | None] = {
+        changes: dict[str, bool | int | str | None] = {
             "max_active_sessions": body.max_active_sessions,
             "max_usage_pct": body.max_usage_pct,
         }
         if body.enabled is not None:
             changes["enabled"] = body.enabled
+        if "preset_id" in body.model_fields_set:
+            changes["preset_id"] = body.preset_id
         async with pool_of(request).connection() as conn:
             saved = await settings_repo.patch_settings(conn, slug, changes, updated_by_of(actor))
         return settings_view(saved)

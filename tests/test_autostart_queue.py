@@ -19,7 +19,6 @@ from agents_taskboard.db.events import append_spec_event
 from agents_taskboard.db.project_settings import patch_settings
 from agents_taskboard.db.specs import spec_key
 from agents_taskboard.notifier import run_notifier
-from agents_taskboard.presets import PresetLookup
 from agents_taskboard.usage import UsageReading
 
 USER = Actor(kind="user")
@@ -52,11 +51,6 @@ async def client(fake: FakeOrchestrator):
 
 
 @pytest.fixture
-def presets(client) -> PresetLookup:
-    return PresetLookup(client)
-
-
-@pytest.fixture
 def preset(fake: FakeOrchestrator) -> str:
     return str(fake.add_preset("impl", project="a").id)
 
@@ -74,8 +68,9 @@ async def queued(
     project: str = "a",
     gate: bool = False,
     trigger: str = "approval",
+    enqueue: bool = True,
 ) -> tuple[int, int, int | None]:
-    """One spec with a queued start; returns (spec id, start id, gate task id)."""
+    """One spec with a queued start (`new` with enqueue=False); returns (spec, start, gate task)."""
     async with pool.connection() as conn:
         cur = await conn.execute(
             "INSERT INTO specs (name, title, project, created_by_kind, preset_id, status)"
@@ -93,7 +88,8 @@ async def queued(
             task_id = (await cur.fetchone())[0]
         event_id = await append_spec_event(conn, spec_id, USER, "spec_updated", {})
         start_id = await repo.insert_start(conn, spec_id, event_id, project, trigger=trigger)
-        await repo.enqueue(conn, start_id, None)
+        if enqueue:
+            await repo.enqueue(conn, start_id, None)
     return spec_id, start_id, task_id
 
 
@@ -106,9 +102,9 @@ async def configure(pool, project: str, limit: int | None, pct: int | None) -> N
         )
 
 
-async def run(pool, client, presets, usage=LOW) -> bool:
+async def run(pool, client, usage=LOW) -> bool:
     stub = None if usage is None else StubUsage(usage)
-    return await run_queues(pool, client, stub, presets, 0.0, 0.0)
+    return await run_queues(pool, client, stub, 0.0, 0.0)
 
 
 def row(conn, start_id):
@@ -140,21 +136,21 @@ def test_start_slug_is_deterministic():
     assert start_slug(12, 3) == "spec-s-12-impl-3"
 
 
-async def test_unconfigured_project_holds_autostart_off(pool, conn, fake, client, presets, preset):
+async def test_unconfigured_project_holds_autostart_off(pool, conn, fake, client, preset):
     _, a, _ = await queued(pool, "a", preset)
-    await run(pool, client, presets)
+    await run(pool, client)
     assert row(conn, a)[:4] == ("queued", None, 1, "autostart_off")
     await configure(pool, "a", 2, None)
-    await run(pool, client, presets)
+    await run(pool, client)
     assert row(conn, a)[3] == "autostart_off"
     assert not created(fake)
 
 
-async def test_setting_both_values_releases_queue(pool, conn, fake, client, presets, preset):
+async def test_setting_both_values_releases_queue(pool, conn, fake, client, preset):
     spec_id, a, gate_id = await queued(pool, "a", preset, gate=True)
-    await run(pool, client, presets)
+    await run(pool, client)
     await configure(pool, "a", 2, 90)
-    assert await run(pool, client, presets) is True
+    assert await run(pool, client) is True
     (session,) = created(fake)
     assert session["slug"] == f"spec-s-{spec_id}-impl-1"
     assert session["spec_key"] == spec_key(spec_id)
@@ -170,203 +166,219 @@ async def test_setting_both_values_releases_queue(pool, conn, fake, client, pres
     }
 
 
-async def test_at_limit_holds_head(pool, conn, fake, client, presets, preset):
+async def test_at_limit_holds_head(pool, conn, fake, client, preset):
     add_session(fake, "a")
     add_session(fake, "a")
     add_session(fake, "a", desired="deleting")
     _, a, _ = await queued(pool, "a", preset)
     await configure(pool, "a", 2, 90)
-    assert await run(pool, client, presets) is False
+    assert await run(pool, client) is False
     assert row(conn, a)[:4] == ("queued", None, 1, "at_limit")
     assert not created(fake)
 
 
-async def test_superleader_session_does_not_count_toward_limit(
-    pool, conn, fake, client, presets, preset
-):
+async def test_superleader_session_does_not_count_toward_limit(pool, conn, fake, client, preset):
     sid = add_session(fake, "a")
     fake.sessions[sid]["spec"] = {"session_messaging": True}
     _, a, _ = await queued(pool, "a", preset)
     await configure(pool, "a", 1, 90)
-    assert await run(pool, client, presets) is True
+    assert await run(pool, client) is True
     assert row(conn, a)[:2] == ("handled", "started")
 
 
-async def test_other_project_sessions_do_not_count(pool, conn, fake, client, presets, preset):
+async def test_other_project_sessions_do_not_count(pool, conn, fake, client, preset):
     for _ in range(5):
         add_session(fake, "b")
     _, a, _ = await queued(pool, "a", preset)
     await configure(pool, "a", 1, 90)
-    assert await run(pool, client, presets) is True
+    assert await run(pool, client) is True
     assert row(conn, a)[:2] == ("handled", "started")
 
 
-async def test_five_hour_at_pct_holds(pool, conn, fake, client, presets, preset):
+async def test_five_hour_at_pct_holds(pool, conn, fake, client, preset):
     _, a, _ = await queued(pool, "a", preset)
     await configure(pool, "a", 2, 80)
-    await run(pool, client, presets, UsageReading(five_hour=80.0, seven_day=10.0))
+    await run(pool, client, UsageReading(five_hour=80.0, seven_day=10.0))
     assert row(conn, a)[3] == "usage_high"
     assert not created(fake)
 
 
-async def test_weekly_at_pct_holds(pool, conn, fake, client, presets, preset):
+async def test_weekly_at_pct_holds(pool, conn, fake, client, preset):
     _, a, _ = await queued(pool, "a", preset)
     await configure(pool, "a", 2, 80)
-    await run(pool, client, presets, UsageReading(five_hour=10.0, seven_day=85.0))
+    await run(pool, client, UsageReading(five_hour=10.0, seven_day=85.0))
     assert row(conn, a)[3] == "usage_high"
     assert not created(fake)
 
 
-async def test_absent_five_hour_gates_on_weekly_only(pool, conn, fake, client, presets, preset):
+async def test_absent_five_hour_gates_on_weekly_only(pool, conn, fake, client, preset):
     # Ultra plan: Anthropic turned off the 5h window, so an absent five_hour is no limit.
     _, a, _ = await queued(pool, "a", preset)
     await configure(pool, "a", 2, 80)
-    await run(pool, client, presets, UsageReading(five_hour=None, seven_day=85.0))
+    await run(pool, client, UsageReading(five_hour=None, seven_day=85.0))
     assert row(conn, a)[3] == "usage_high"
     assert not created(fake)
-    await run(pool, client, presets, UsageReading(five_hour=None, seven_day=34.0))
+    await run(pool, client, UsageReading(five_hour=None, seven_day=34.0))
     assert row(conn, a)[:2] == ("handled", "started")
 
 
-async def test_both_below_starts(pool, conn, fake, client, presets, preset):
+async def test_both_below_starts(pool, conn, fake, client, preset):
     _, a, _ = await queued(pool, "a", preset)
     await configure(pool, "a", 2, 80)
-    await run(pool, client, presets, UsageReading(five_hour=79.0, seven_day=79.9))
+    await run(pool, client, UsageReading(five_hour=79.0, seven_day=79.9))
     assert row(conn, a)[:2] == ("handled", "started")
 
 
-async def test_usage_missing_holds_usage_unknown(pool, conn, fake, client, presets, preset):
+async def test_usage_missing_holds_usage_unknown(pool, conn, fake, client, preset):
     _, a, _ = await queued(pool, "a", preset)
     await configure(pool, "a", 2, 80)
-    assert await run(pool, client, presets, None) is False
+    assert await run(pool, client, None) is False
     assert row(conn, a)[3] == "usage_unknown"
-    await run(pool, client, presets, UsageReading(five_hour=10.0, seven_day=None))
+    await run(pool, client, UsageReading(five_hour=10.0, seven_day=None))
     assert row(conn, a)[3] == "usage_unknown"
     assert not created(fake)
-    assert await run(pool, client, presets) is True
+    assert await run(pool, client) is True
     assert row(conn, a)[:2] == ("handled", "started")
 
 
-async def test_fifo_by_position_and_one_start_per_pass(pool, conn, fake, client, presets, preset):
+async def test_fifo_by_position_and_one_start_per_pass(pool, conn, fake, client, preset):
     rows = [(await queued(pool, n, preset))[1] for n in ("a", "b", "c")]
     await configure(pool, "a", 3, 90)
-    await run(pool, client, presets)
+    await run(pool, client)
     assert [row(conn, r)[0] for r in rows] == ["handled", "queued", "queued"]
-    await run(pool, client, presets)
+    await run(pool, client)
     assert [row(conn, r)[0] for r in rows] == ["handled", "handled", "queued"]
     assert len(created(fake)) == 2
 
 
-async def test_moved_row_starts_first(pool, conn, fake, client, presets, preset):
+async def test_moved_row_starts_first(pool, conn, fake, client, preset):
     rows = [(await queued(pool, n, preset))[1] for n in ("a", "b", "c")]
     async with pool.connection() as c:
         await repo.move(c, rows[2], position=1, before=None)
     await configure(pool, "a", 3, 90)
-    await run(pool, client, presets)
+    await run(pool, client)
     assert [row(conn, r)[0] for r in rows] == ["queued", "queued", "handled"]
     first, second = (row(conn, r)[2] for r in rows[:2])
     assert first < second
 
 
-async def test_slot_frees_then_next_starts(pool, conn, fake, client, presets, preset):
+async def test_slot_frees_then_next_starts(pool, conn, fake, client, preset):
     first = (await queued(pool, "a", preset))[1]
     second = (await queued(pool, "b", preset))[1]
     await configure(pool, "a", 1, 90)
-    await run(pool, client, presets)
-    await run(pool, client, presets)
+    await run(pool, client)
+    await run(pool, client)
     assert row(conn, first)[0] == "handled"
     assert row(conn, second)[0::3] == ("queued", "at_limit")
     (session,) = created(fake)
     fake.discard_session(session["id"])
-    assert await run(pool, client, presets) is True
+    assert await run(pool, client) is True
     assert row(conn, second)[:2] == ("handled", "started")
 
 
-async def test_no_preset_fails_with_comment(pool, conn, fake, client, presets):
+async def test_no_preset_holds_with_one_comment_then_starts_after_project_preset(
+    pool, conn, fake, client, gate_preset=None
+):
     spec_id, a, gate_id = await queued(pool, "a", None, gate=True)
     fake.add_preset("elsewhere", is_default=True, project="b")
     await configure(pool, "a", 2, 90)
-    assert await run(pool, client, presets) is True
-    assert row(conn, a) == ("failed", None, None, None, "no_preset")
-    (body,) = [
-        r[0]
-        for r in conn.execute("SELECT body FROM comments WHERE task_id = %s", (gate_id,)).fetchall()
-    ]
-    assert body == (
-        f"Spec S-{spec_id} was approved but no implementation session could start: no preset."
-        " Start one by hand."
-    )
-    assert events(conn, spec_id, "implementation_trigger_failed") == [
-        {"start_id": a, "error": "no_preset"}
-    ]
+    await run(pool, client)
+    await run(pool, client)
+    assert row(conn, a) == ("queued", None, 1, "no_preset", None)
     assert not created(fake)
-
-
-async def test_no_preset_without_gate_task_still_fails(pool, conn, fake, client, presets):
-    spec_id, a, _ = await queued(pool, "a", None)
-    await configure(pool, "a", 2, 90)
-    await run(pool, client, presets)
-    assert row(conn, a)[0] == "failed"
-    assert conn.execute("SELECT count(*) FROM comments").fetchone() == (0,)
-
-
-async def test_project_default_preset_is_the_fallback(pool, conn, fake, client, presets):
-    default = str(fake.add_preset("dflt", is_default=True, project="a").id)
-    await queued(pool, "a", None)
-    await configure(pool, "a", 2, 90)
-    await run(pool, client, presets)
+    assert conn.execute(
+        "SELECT count(*) FROM comments WHERE task_id = %s", (gate_id,)
+    ).fetchone() == (1,)
+    default = str(fake.add_preset("dflt", project="a").id)
+    async with pool.connection() as c:
+        await patch_settings(c, "a", {"preset_id": default})
+    assert await run(pool, client) is True
+    assert row(conn, a)[:4] == ("handled", "started", None, None)
     (session,) = created(fake)
     assert session["preset_id"] == default
+    assert conn.execute(
+        "SELECT count(*) FROM comments WHERE task_id = %s", (gate_id,)
+    ).fetchone() == (1,)
 
 
-async def test_spec_preset_used_before_project_default(pool, conn, fake, client, presets, preset):
-    fake.add_preset("dflt", is_default=True, project="a")
+async def test_no_preset_without_gate_task_comments_on_the_spec(pool, conn, fake, client):
+    spec_id, a, _ = await queued(pool, "a", None)
+    await configure(pool, "a", 2, 90)
+    await run(pool, client)
+    await run(pool, client)
+    assert row(conn, a)[3] == "no_preset"
+    assert conn.execute(
+        "SELECT count(*) FROM spec_comments WHERE spec_id = %s", (spec_id,)
+    ).fetchone() == (1,)
+
+
+async def test_spec_preset_used_before_project_preset(pool, conn, fake, client, preset):
+    other = str(fake.add_preset("dflt", project="a").id)
     _, a, _ = await queued(pool, "a", preset)
     await configure(pool, "a", 2, 90)
-    await run(pool, client, presets)
+    async with pool.connection() as c:
+        await patch_settings(c, "a", {"preset_id": other})
+    await run(pool, client)
     (session,) = created(fake)
     assert session["preset_id"] == preset
-    assert conn.execute("SELECT preset_id FROM spec_starts WHERE id = %s", (a,)).fetchone() == (
-        preset,
-    )
 
 
-async def test_gone_preset_fails_the_start(pool, conn, fake, client, presets):
-    spec_id, a, _ = await queued(pool, "a", str(uuid.uuid4()))
+async def test_gone_preset_holds_as_preset_not_found_with_one_comment(pool, conn, fake, client):
+    spec_id, a, gate_id = await queued(pool, "a", str(uuid.uuid4()), gate=True)
     await configure(pool, "a", 2, 90)
-    assert await run(pool, client, presets) is True
-    assert row(conn, a)[0] == "failed"
-    assert row(conn, a)[4] == "preset_not_found"
-    assert events(conn, spec_id, "implementation_trigger_failed") == [
-        {"start_id": a, "error": "preset_not_found"}
-    ]
+    await run(pool, client)
+    await run(pool, client)
+    assert row(conn, a) == ("queued", None, 1, "preset_not_found", None)
+    assert conn.execute(
+        "SELECT count(*) FROM comments WHERE task_id = %s", (gate_id,)
+    ).fetchone() == (1,)
+    good = str(fake.add_preset("p", project="a").id)
+    conn.execute("UPDATE specs SET preset_id = %s WHERE id = %s", (good, spec_id))
+    await run(pool, client)
+    assert row(conn, a)[:4] == ("handled", "started", None, None)
+
+
+async def test_unknown_preset_is_not_retried_within_the_backoff(pool, conn, fake, client):
+    _, a, _ = await queued(pool, "a", str(uuid.uuid4()))
+    await configure(pool, "a", 2, 90)
+    stub = StubUsage(LOW)
+    calls = []
+    real = client.create_session
+
+    async def counting(*args, **kwargs):
+        calls.append(1)
+        return await real(*args, **kwargs)
+
+    client.create_session = counting
+    assert await run_queues(pool, client, stub, 60.0, 600.0) is True
+    assert await run_queues(pool, client, stub, 60.0, 600.0) is False
+    assert len(calls) == 1
+    assert row(conn, a)[:2] == ("queued", None)
 
 
 @pytest.mark.parametrize("status", [400, 403, 422])
-async def test_permanent_4xx_on_create_fails_the_start(
-    pool, conn, fake, client, presets, preset, status
-):
+async def test_permanent_4xx_on_create_fails_the_start(pool, conn, fake, client, preset, status):
     spec_id, a, _ = await queued(pool, "a", preset)
     _, b, _ = await queued(pool, "a2", preset)
     await configure(pool, "a", 2, 90)
     fake.fail_next("create_session", status)
-    assert await run(pool, client, presets) is True
+    assert await run(pool, client) is True
     assert row(conn, a)[0] == "failed"
     assert row(conn, a)[4] is not None
     assert row(conn, a)[4] != "orchestrator_unavailable"
     (detail,) = events(conn, spec_id, "implementation_trigger_failed")
     assert detail["start_id"] == a
-    await run(pool, client, presets)
+    await run(pool, client)
     assert row(conn, b)[0] != "queued"
 
 
-async def test_usage_refusal_requeues_at_head(pool, conn, fake, client, presets, preset):
+async def test_usage_refusal_requeues_at_head(pool, conn, fake, client, preset):
     _, a, _ = await queued(pool, "a", preset)
     _, b, _ = await queued(pool, "b", preset)
     await configure(pool, "a", 2, 90)
     resets = (datetime.now(UTC) + timedelta(hours=1)).replace(microsecond=0)
     fake.refuse_usage(resets)
-    await run(pool, client, presets)
+    await run(pool, client)
     assert row(conn, a)[:4] == ("queued", None, 1, "usage_refused")
     assert row(conn, b)[:3] == ("queued", None, 2)
     (due,) = conn.execute("SELECT next_attempt_at FROM spec_starts WHERE id = %s", (a,)).fetchone()
@@ -375,26 +387,26 @@ async def test_usage_refusal_requeues_at_head(pool, conn, fake, client, presets,
         0,
     )
     # the head waits for the reset and nothing behind it jumps the queue
-    await run(pool, client, presets)
+    await run(pool, client)
     assert row(conn, a)[0] == "queued"
     assert row(conn, b)[0] == "queued"
     assert not created(fake)
 
 
-async def test_in_progress_leftover_resumes_and_adopts(pool, conn, fake, client, presets, preset):
+async def test_in_progress_leftover_resumes_and_adopts(pool, conn, fake, client, preset):
     spec_id, a, _ = await queued(pool, "a", preset)
     slug = start_slug(spec_id, 1)
     async with pool.connection() as c:
         assert await repo.begin_start(c, a, slug, preset)
     # the crash came after create_session but before the session id was stored
     await client.create_session(preset, slug, project="a")
-    assert await run(pool, client, presets) is True
+    assert await run(pool, client) is True
     assert len(created(fake)) == 1
     assert row(conn, a)[:2] == ("handled", "started")
     assert len(events(conn, spec_id, "implementation_triggered")) == 1
 
 
-async def test_queued_rows_never_expire(pool, conn, fake, client, presets, preset):
+async def test_queued_rows_never_expire(pool, conn, fake, client, preset):
     _, a, _ = await queued(pool, "a", preset)
     conn.execute(
         "UPDATE spec_starts SET created_at = now() - interval '30 days',"
@@ -402,82 +414,84 @@ async def test_queued_rows_never_expire(pool, conn, fake, client, presets, prese
         (a,),
     )
     await configure(pool, "a", 2, 90)
-    await run(pool, client, presets)
+    await run(pool, client)
     assert row(conn, a)[:2] == ("handled", "started")
 
 
-async def test_orchestrator_list_down_holds(pool, conn, fake, client, presets, preset):
+async def test_orchestrator_list_down_holds(pool, conn, fake, client, preset):
     _, a, _ = await queued(pool, "a", preset)
     _, b, _ = await queued(pool, "b", preset, project="b")
     await configure(pool, "a", 2, 90)
     fake.fail_next("list_sessions", 503)
-    assert await run(pool, client, presets) is False
+    assert await run(pool, client) is False
     assert row(conn, a)[:4] == ("queued", None, 1, "orchestrator_unavailable")
     assert row(conn, b)[:4] == ("queued", None, 1, "orchestrator_unavailable")
     assert not created(fake)
 
 
-async def test_orchestrator_down_on_create_requeues(pool, conn, fake, client, presets, preset):
+async def test_orchestrator_down_on_create_requeues(pool, conn, fake, client, preset):
     _, a, _ = await queued(pool, "a", preset)
     await configure(pool, "a", 2, 90)
     fake.fail_next("create_session", 503)
-    await run(pool, client, presets)
+    await run(pool, client)
     assert row(conn, a)[:4] == ("queued", None, 1, "orchestrator_unavailable")
     assert conn.execute("SELECT attempts FROM spec_starts WHERE id = %s", (a,)).fetchone() == (1,)
-    await run(pool, client, presets)
+    await run(pool, client)
     assert row(conn, a)[:2] == ("handled", "started")
 
 
-async def test_clear_head_drops_old_hold(pool, conn, fake, client, presets, preset):
+async def test_clear_head_drops_old_hold(pool, conn, fake, client, preset):
     _, a, _ = await queued(pool, "a", preset)
     _, b, _ = await queued(pool, "b", preset)
     await configure(pool, "a", 1, 90)
-    await run(pool, client, presets)
-    await run(pool, client, presets)
+    await run(pool, client)
+    await run(pool, client)
     assert row(conn, b)[3] == "at_limit"
     await configure(pool, "a", 3, 90)
-    await run(pool, client, presets)
+    await run(pool, client)
     assert row(conn, b)[:4] == ("handled", "started", None, None)
 
 
-async def test_remove_during_pass_wins(pool, conn, fake, client, presets, monkeypatch):
-    spec_id, a, _ = await queued(pool, "a", None)
-    default = str(fake.add_preset("dflt", is_default=True, project="a").id)
+async def test_remove_during_pass_wins(pool, conn, fake, client, monkeypatch):
+    spec_id, a, _ = await queued(pool, "a", str(fake.add_preset("p", project="a").id))
     await configure(pool, "a", 2, 90)
+    real_lock = repo.lock_queue
+    fired = []
 
-    async def remove_then_answer(project):
-        async with pool.connection() as c:
-            await repo.remove(c, a)
-        return default
+    async def remove_then_lock(conn, project):
+        if not fired:
+            fired.append(project)
+            async with pool.connection() as c:
+                await repo.remove(c, a)
+        await real_lock(conn, project)
 
-    monkeypatch.setattr(presets, "project_default", remove_then_answer)
-    assert await run(pool, client, presets) is False
+    monkeypatch.setattr(repo, "lock_queue", remove_then_lock)
+    assert await run(pool, client) is False
     assert row(conn, a)[0] == "removed"
     assert not created(fake)
 
 
-async def test_move_during_pass_starts_nothing_then_new_head(
-    pool, conn, fake, client, presets, monkeypatch
-):
-    default = str(fake.add_preset("dflt", is_default=True, project="a").id)
-    _, a, _ = await queued(pool, "a", None)
-    _, b, _ = await queued(pool, "b", None)
+async def test_move_during_pass_starts_nothing_then_new_head(pool, conn, fake, client, monkeypatch):
+    default = str(fake.add_preset("dflt", project="a").id)
+    _, a, _ = await queued(pool, "a", default)
+    _, b, _ = await queued(pool, "b", default)
     await configure(pool, "a", 2, 90)
-    calls = []
+    real_lock = repo.lock_queue
+    fired = []
 
-    async def move_then_answer(project):
-        if not calls:
+    async def move_then_lock(conn, project):
+        if not fired:
+            fired.append(project)
             async with pool.connection() as c:
                 await repo.move(c, b, position=1, before=None)
-        calls.append(project)
-        return default
+        await real_lock(conn, project)
 
-    monkeypatch.setattr(presets, "project_default", move_then_answer)
-    await run(pool, client, presets)
+    monkeypatch.setattr(repo, "lock_queue", move_then_lock)
+    await run(pool, client)
     assert row(conn, a)[0] == "queued"
     assert row(conn, b)[0] == "queued"
     assert not created(fake)
-    await run(pool, client, presets)
+    await run(pool, client)
     assert row(conn, b)[0] == "handled"
     assert row(conn, a)[0] == "queued"
 
@@ -507,13 +521,13 @@ async def test_notifier_loop_starts_a_queued_spec(pool, conn, fake, client, pres
     [("review", "spec_not_approved"), ("in_progress", "spec_in_progress")],
 )
 async def test_invalid_spec_approval_row_is_removed_not_started(
-    pool, conn, fake, client, presets, preset, spec_status, reason
+    pool, conn, fake, client, preset, spec_status, reason
 ):
     spec_id, a, _ = await queued(pool, "a", preset)
     _, b, _ = await queued(pool, "b2", preset)
     await configure(pool, "a", 5, 90)
     conn.execute("UPDATE specs SET status = %s WHERE id = %s", (spec_status, spec_id))
-    assert await run(pool, client, presets) is True
+    assert await run(pool, client) is True
     assert row(conn, a) == ("removed", None, None, None, reason)
     assert not created(fake)
     assert events(conn, spec_id, "implementation_trigger_removed") == [
@@ -524,58 +538,58 @@ async def test_invalid_spec_approval_row_is_removed_not_started(
 
 @pytest.mark.parametrize("spec_status", ["approved", "in_progress"])
 async def test_answer_start_resumes_with_project_default_preset(
-    pool, conn, fake, client, presets, spec_status
+    pool, conn, fake, client, spec_status
 ):
-    default = str(fake.add_preset("dflt", is_default=True, project="a").id)
+    default = str(fake.add_preset("dflt", project="a").id)
     spec_id, a, gate_id = await queued(pool, "a", None, gate=True, trigger="unblock")
     conn.execute("UPDATE specs SET status = %s WHERE id = %s", (spec_status, spec_id))
     await configure(pool, "a", 2, 90)
-    assert await run(pool, client, presets) is True
+    async with pool.connection() as c:
+        await patch_settings(c, "a", {"preset_id": default})
+    assert await run(pool, client) is True
     (session,) = created(fake)
     assert session["preset_id"] == default
     assert session["spec_key"] == spec_key(spec_id)
     assert session["spec_trigger"] == "unblocked"
 
 
-async def test_blocked_approved_spec_start_is_kept(pool, conn, fake, client, presets, preset):
+async def test_blocked_approved_spec_start_is_kept(pool, conn, fake, client, preset):
     spec_id, a, _ = await queued(pool, "a", preset)
     conn.execute(
         "UPDATE specs SET status = 'blocked', previous_status = 'approved' WHERE id = %s",
         (spec_id,),
     )
     await configure(pool, "a", 5, 90)
-    assert await run(pool, client, presets) is True
+    assert await run(pool, client) is True
     assert row(conn, a)[:2] == ("handled", "started")
 
 
-async def test_disabled_project_holds_and_starts_after_enable(
-    pool, conn, fake, client, presets, preset
-):
+async def test_disabled_project_holds_and_starts_after_enable(pool, conn, fake, client, preset):
     _, a, _ = await queued(pool, "a", preset)
     await configure(pool, "a", 2, 90)
     async with pool.connection() as c:
         await patch_settings(c, "a", {"enabled": False})
-    assert await run(pool, client, presets) is False
+    assert await run(pool, client) is False
     assert row(conn, a)[:4] == ("queued", None, 1, "autostart_off")
     assert not created(fake)
     async with pool.connection() as c:
         got = await patch_settings(c, "a", {"enabled": True})
     assert (got.max_active_sessions, got.max_usage_pct) == (2, 90)
-    assert await run(pool, client, presets) is True
+    assert await run(pool, client) is True
     assert row(conn, a)[:2] == ("handled", "started")
 
 
-async def test_enabled_with_a_limit_unset_holds(pool, conn, fake, client, presets, preset):
+async def test_enabled_with_a_limit_unset_holds(pool, conn, fake, client, preset):
     _, a, _ = await queued(pool, "a", preset)
     await configure(pool, "a", 2, None)
-    assert await run(pool, client, presets) is False
+    assert await run(pool, client) is False
     assert row(conn, a)[3] == "autostart_off"
     assert not created(fake)
 
 
 @pytest.mark.parametrize(("spec_status", "requeued"), [("approved", True), ("in_progress", False)])
 async def test_nudged_start_of_ended_owner_requeues_only_while_approved(
-    pool, conn, fake, client, presets, preset, spec_status, requeued
+    pool, conn, fake, client, preset, spec_status, requeued
 ):
     spec_id, a, _ = await queued(pool, "a", preset)
     owner = add_session(fake, "a", desired="stopped")
@@ -588,7 +602,7 @@ async def test_nudged_start_of_ended_owner_requeues_only_while_approved(
         "UPDATE specs SET status = %s, assignee_session = %s, assignee_slug = 'x' WHERE id = %s",
         (spec_status, owner, spec_id),
     )
-    await run(pool, client, presets)
+    await run(pool, client)
     status, mode = row(conn, a)[:2]
     assignee = conn.execute(
         "SELECT assignee_session FROM specs WHERE id = %s", (spec_id,)
@@ -597,3 +611,34 @@ async def test_nudged_start_of_ended_owner_requeues_only_while_approved(
         assert (status, mode, assignee) == ("queued", None, None)
     else:
         assert (status, mode, assignee) == ("handled", "nudged", owner)
+
+
+async def test_queue_is_ordered_by_spec_id_and_manual_move_wins(pool, conn, fake, client, preset):
+    low, mid, high = [
+        (await queued(pool, name, preset, enqueue=False))[:2] for name in ("a5", "a12", "a30")
+    ]
+    async with pool.connection() as c:
+        for _, start_id in (high, low, mid):
+            await repo.enqueue(c, start_id, None)
+        assert [r["spec_id"] for r in await repo.list_queue(c, USER, "a")] == [
+            low[0],
+            mid[0],
+            high[0],
+        ]
+        assert (await repo.queue_head(c, "a")).spec_id == low[0]
+        await repo.move(c, high[1], position=1, before=None)
+        assert (await repo.queue_head(c, "a")).spec_id == high[0]
+
+
+async def test_requeued_nudged_low_spec_id_becomes_head(pool, conn, fake, client, preset):
+    low, low_start, _ = await queued(pool, "a5", preset, enqueue=False)
+    await queued(pool, "a30", preset)
+    async with pool.connection() as c:
+        await c.execute(
+            "UPDATE spec_starts SET status = 'handled', mode = 'nudged', finished_at = now()"
+            " WHERE id = %s",
+            (low_start,),
+        )
+        await c.execute("UPDATE specs SET status = 'approved' WHERE id = %s", (low,))
+        assert await repo.requeue_nudged(c, low_start, low, "a")
+        assert (await repo.queue_head(c, "a")).spec_id == low

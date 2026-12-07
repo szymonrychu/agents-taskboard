@@ -191,7 +191,7 @@
       },
       "AutostartPatch": {
         "additionalProperties": false,
-        "description": "A superleader's partial change of a project's autostart: omitted keeps the stored value,\nnull unsets a limit; at least one of the three.",
+        "description": "A superleader's partial change of a project's autostart: omitted keeps the stored value,\nnull unsets a limit or the default preset; at least one field besides the project.",
         "properties": {
           "enabled": {
             "anyOf": [
@@ -229,6 +229,18 @@
               }
             ],
             "title": "Max Usage Pct"
+          },
+          "preset_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preset Id"
           },
           "project": {
             "title": "Project",
@@ -243,7 +255,7 @@
       },
       "AutostartPut": {
         "additionalProperties": false,
-        "description": "Both limit keys are required; null unsets one (autostart stays off until both are set).\n`enabled` omitted keeps the stored value.",
+        "description": "Both limit keys are required; null unsets one (autostart stays off until both are set).\n`enabled` and `preset_id` omitted keep the stored value; `preset_id` null clears it.",
         "properties": {
           "enabled": {
             "anyOf": [
@@ -281,6 +293,18 @@
               }
             ],
             "title": "Max Usage Pct"
+          },
+          "preset_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preset Id"
           }
         },
         "required": [
@@ -323,6 +347,17 @@
             ],
             "title": "Max Usage Pct"
           },
+          "preset_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preset Id"
+          },
           "project": {
             "title": "Project",
             "type": "string"
@@ -345,6 +380,7 @@
           "max_active_sessions",
           "max_usage_pct",
           "enabled",
+          "preset_id",
           "configured",
           "updated_at"
         ],
@@ -1468,6 +1504,17 @@
             ],
             "title": "Max Usage Pct"
           },
+          "preset_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preset Id"
+          },
           "project": {
             "title": "Project",
             "type": "string"
@@ -1481,7 +1528,9 @@
               "usage_high",
               "usage_unknown",
               "usage_refused",
-              "orchestrator_unavailable"
+              "orchestrator_unavailable",
+              "no_preset",
+              "preset_not_found"
             ],
             "title": "State",
             "type": "string"
@@ -1492,6 +1541,7 @@
           "max_active_sessions",
           "max_usage_pct",
           "enabled",
+          "preset_id",
           "state",
           "items"
         ],

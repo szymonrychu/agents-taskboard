@@ -382,17 +382,14 @@ async def test_agent_create_records_session_preset(service_client, fake_orch):
     assert r.json()["preset_id"] == str(ref.id)
 
 
-async def test_user_create_records_project_default_or_null(web_client, fake_orch):
+async def test_user_create_records_no_preset_without_a_session(web_client, fake_orch):
+    fake_orch.add_preset("def", is_default=True)
     spec = await make_spec(web_client, headers={}, name="plan-u1")
     assert spec["preset_id"] is None
-    ref = fake_orch.add_preset("def", is_default=True)
-    spec = await make_spec(web_client, headers={}, name="plan-u2")
-    assert spec["preset_id"] == str(ref.id)
 
 
 async def test_create_succeeds_when_orchestrator_down(service_client, fake_orch):
     fake_orch.fail_next("get_session", 503)
-    fake_orch.fail_next("list_presets", 503)
     spec = await make_spec(service_client)
     assert spec["preset_id"] is None
 
