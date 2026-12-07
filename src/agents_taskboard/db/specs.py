@@ -192,7 +192,7 @@ async def get_spec(
     return spec
 
 
-async def _notify_owner(conn: psycopg.AsyncConnection, actor: Actor, spec: dict[str, Any]) -> None:
+async def notify_owner(conn: psycopg.AsyncConnection, actor: Actor, spec: dict[str, Any]) -> None:
     """A user's change notifies the spec's assignee session, else its creating session (none
     for a spec created by the user and not assigned). An agent's own change notifies nobody."""
     if actor.kind != "user":
@@ -357,7 +357,14 @@ async def create_spec(  # noqa: C901
                 None,
             )
         await append_spec_event(conn, spec_id, actor, "spec_created", {"paths": paths})
-        await enqueue_hook_event(conn, "spec_created", project, actor.kind, spec=spec_key(spec_id))
+        await enqueue_hook_event(
+            conn,
+            "spec_created",
+            project,
+            actor.kind,
+            spec=spec_key(spec_id),
+            actor_session=actor.session_id,
+        )
         await notify_spec_changed(conn, spec_id)
         spec = await get_spec(conn, Actor(kind=actor.kind), spec_id)
         assert spec is not None
@@ -465,9 +472,14 @@ async def write_version_locked(
         detail["status"] = {"from": "approved", "to": "review"}
     await append_spec_event(conn, spec_id, actor, kind, detail)
     await enqueue_hook_event(
-        conn, "spec_updated", spec["project"], actor.kind, spec=spec_key(spec_id)
+        conn,
+        "spec_updated",
+        spec["project"],
+        actor.kind,
+        spec=spec_key(spec_id),
+        actor_session=actor.session_id,
     )
-    await _notify_owner(conn, actor, spec)
+    await notify_owner(conn, actor, spec)
     await notify_spec_changed(conn, spec_id)
     return version, True
 
@@ -681,17 +693,24 @@ async def record_spec_update(
     approved: bool,
 ) -> None:
     """The tail of every spec write, after its UPDATE: log one `spec_updated` event with `detail`
-    and notify. An approval also records the document versions it approved and queues one start
-    (`after` is the spec row as written: project, assignee_session, created_by_session). The
-    owner approving its own spec starts nothing (S-51 Q2); every other approval queues one start,
-    whose nudge replaces the generic spec notice. An approval that leaves the spec blocked queues
-    nothing: whatever unblocks it does (`sync_blocked`, S-140 Q8)."""
+    and notify the owner of a user's change (S-271). An approval also records the document
+    versions it approved and queues one start. `after` is the spec row as written: project,
+    assignee_session, created_by_session. The owner approving its own spec starts nothing
+    (S-51 Q2); every other approval queues one start, whose nudge replaces the generic spec
+    notice. An approval that leaves the spec blocked queues nothing: whatever unblocks it does
+    (`sync_blocked`, S-140 Q8)."""
     if approved:
         detail["versions"] = {d["path"]: d["version"] for d in await list_documents(conn, spec_id)}
     event_id = await append_spec_event(conn, spec_id, actor, "spec_updated", detail)
     await enqueue_hook_event(
-        conn, "spec_updated", after["project"], actor.kind, spec=spec_key(spec_id)
+        conn,
+        "spec_updated",
+        after["project"],
+        actor.kind,
+        spec=spec_key(spec_id),
+        actor_session=actor.session_id,
     )
+    start_queued = False
     if approved and await _stored_status(conn, spec_id) == "approved":
         owner = await spec_owner(
             conn, spec_id, after["assignee_session"], after["created_by_session"]
@@ -700,6 +719,9 @@ async def record_spec_update(
             from agents_taskboard.db.spec_starts import insert_start
 
             await insert_start(conn, spec_id, event_id, after["project"])
+            start_queued = True
+    if not start_queued:
+        await notify_owner(conn, actor, after)  # a queued start nudges with the spec prompt
     await notify_spec_changed(conn, spec_id)
 
 
@@ -1025,7 +1047,7 @@ async def add_comment(
         )
         comment_id = (await cur.fetchone())[0]
         await append_spec_event(conn, spec_id, actor, "comment_added", {"comment_id": comment_id})
-        await _notify_owner(conn, actor, spec)
+        await notify_owner(conn, actor, spec)
         await notify_spec_changed(conn, spec_id)
         stored = await _comment(conn, spec_id, comment_id)
         assert stored is not None
@@ -1160,7 +1182,7 @@ async def dismiss_suggestion(
         await append_spec_event(
             conn, spec_id, actor, "suggestion_dismissed", {"comment_id": comment_id}
         )
-        await _notify_owner(conn, actor, spec)
+        await notify_owner(conn, actor, spec)
         await notify_spec_changed(conn, spec_id)
         decided = await _comment(conn, spec_id, comment_id)
         assert decided is not None

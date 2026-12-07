@@ -297,18 +297,20 @@ async def test_user_writes_notify_assignee_else_creator(service_client, web_clie
     key, spec_id = await agent_spec(service_client, "s-creator")
     r = await web_client.patch(f"{SPECS}/{key}", json={"version": 1, "assignee_session": "s-w"})
     assert r.status_code == 200
-    assert spec_notices(conn) == []
+    # S-271: a user PATCH notifies the (new) assignee too
+    assert spec_notices(conn) == [(None, spec_id, "s-w", "spec", "pending")]
+    conn.execute("UPDATE notices SET status = 'sent', sent_at = now()")
     r = await web_client.put(
         f"{SPECS}/{key}/docs/plan.md", json={"body": "user edit", "base_version": 1}
     )
     assert r.status_code == 201
-    assert spec_notices(conn) == [(None, spec_id, "s-w", "spec", "pending")]
+    assert [n[4] for n in spec_notices(conn)] == ["sent", "pending"]
     conn.execute("UPDATE notices SET status = 'sent', sent_at = now()")
     r = await web_client.patch(f"{SPECS}/{key}", json={"version": 2, "status": "approved"})
     assert r.status_code == 200
     # S-51 Q3: the approval's message is the autostart nudge, not a spec notice
     assert conn.execute("SELECT count(*) FROM spec_starts").fetchone()[0] == 1
-    assert [n[4] for n in spec_notices(conn)] == ["sent"]
+    assert [n[4] for n in spec_notices(conn)] == ["sent", "sent"]
 
 
 async def test_accept_and_dismiss_notify(service_client, web_client, conn):

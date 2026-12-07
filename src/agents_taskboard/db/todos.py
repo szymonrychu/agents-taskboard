@@ -7,7 +7,8 @@ import psycopg
 
 from agents_taskboard.api.actors import Actor
 from agents_taskboard.db.events import append_event, notify_changed
-from agents_taskboard.db.tasks import NotFound, touch_task
+from agents_taskboard.db.hook_events import enqueue_task_updated
+from agents_taskboard.db.tasks import NotFound, task_key, touch_task
 
 
 async def replace_todo(
@@ -15,7 +16,7 @@ async def replace_todo(
 ) -> None:
     """Replace the whole list with `items` (text, status), positions 0..n-1."""
     async with conn.transaction():
-        await touch_task(conn, actor, task_id)
+        project = await touch_task(conn, actor, task_id)
         await conn.execute("DELETE FROM todo_items WHERE task_id = %s", (task_id,))
         if items:
             async with conn.cursor() as cur:
@@ -25,6 +26,9 @@ async def replace_todo(
                     [(task_id, text, status, pos) for pos, (text, status) in enumerate(items)],
                 )
         await append_event(conn, task_id, actor, "todo_replaced", {"count": len(items)})
+        await enqueue_task_updated(
+            conn, actor.kind, actor.session_id, project, task_key(task_id), {"todo"}
+        )
         await notify_changed(conn, task_id)
 
 
@@ -38,7 +42,7 @@ async def patch_item(
     """Change text and/or status of one item of the task. Raises NotFound (also for a task
     outside the actor's projects)."""
     async with conn.transaction():
-        await touch_task(conn, actor, task_id)
+        project = await touch_task(conn, actor, task_id)
         cur = await conn.execute(
             "UPDATE todo_items SET text = COALESCE(%s, text), status = COALESCE(%s, status)"
             " WHERE id = %s AND task_id = %s RETURNING id",
@@ -48,5 +52,8 @@ async def patch_item(
             raise NotFound
         await append_event(
             conn, task_id, actor, "todo_updated", {"item_id": item_id, "fields": list(changes)}
+        )
+        await enqueue_task_updated(
+            conn, actor.kind, actor.session_id, project, task_key(task_id), {"todo"}
         )
         await notify_changed(conn, task_id)

@@ -31,6 +31,7 @@ from agents_taskboard.db.events import (
     notify_changed,
     notify_spec_changed,
 )
+from agents_taskboard.db.hook_events import enqueue_task_updated
 from agents_taskboard.db.scope import scoped
 from agents_taskboard.db.specs import InvalidRequest, NotFound, TooLarge, lock_spec
 from agents_taskboard.db.tasks import STEP_BODY_CAP, parse_key, task_key
@@ -345,7 +346,11 @@ async def _create_step(
 
 
 async def _update_step(
-    conn: psycopg.AsyncConnection, actor: Actor, row: dict[str, Any], item: dict[str, Any]
+    conn: psycopg.AsyncConnection,
+    actor: Actor,
+    project: str,
+    row: dict[str, Any],
+    item: dict[str, Any],
 ) -> bool:
     """Apply the title, body, model, labels and todo of `item` to an existing step; returns
     whether anything changed."""
@@ -376,6 +381,10 @@ async def _update_step(
                 )
     todo_changed = "todo" in item and await _replace_todo(conn, actor, task_id, item["todo"])
     if changed or todo_changed:
+        keys = {*changed, "todo"} if todo_changed else set(changed)
+        await enqueue_task_updated(
+            conn, actor.kind, actor.session_id, project, task_key(task_id), keys
+        )
         await notify_changed(conn, task_id)
     return bool(changed) or todo_changed
 
@@ -488,7 +497,9 @@ async def close_gap(
     await notify_spec_changed(conn, spec_id)
 
 
-async def _drop_step(conn: psycopg.AsyncConnection, actor: Actor, row: dict[str, Any]) -> None:
+async def _drop_step(
+    conn: psycopg.AsyncConnection, actor: Actor, project: str, row: dict[str, Any]
+) -> None:
     """Close an unstarted step removed from the set: `dropped`, no number, no dependencies."""
     task_id = row["id"]
     await conn.execute(
@@ -503,6 +514,9 @@ async def _drop_step(conn: psycopg.AsyncConnection, actor: Actor, row: dict[str,
     if row["status"] != "dropped":
         await append_event(
             conn, task_id, actor, "status_changed", {"from": row["status"], "to": "dropped"}
+        )
+        await enqueue_task_updated(
+            conn, actor.kind, actor.session_id, project, task_key(task_id), {"status"}
         )
     await notify_changed(conn, task_id)
 
@@ -545,7 +559,7 @@ async def set_steps(
         ids: dict[int, int] = {}
         created, updated = [], []
         for row in removed:
-            await _drop_step(conn, actor, row)
+            await _drop_step(conn, actor, spec["project"], row)
         for item in steps:
             n = item["n"]
             row = by_number.get(n)
@@ -565,7 +579,7 @@ async def set_steps(
                 created.append(ids[n])
             else:
                 ids[n] = row["id"]
-                if await _update_step(conn, actor, row, item):
+                if await _update_step(conn, actor, spec["project"], row, item):
                     updated.append(row["id"])
         for item in steps:
             task_id = ids[item["n"]]
@@ -748,15 +762,25 @@ async def next_step(
             cur = await conn.execute(
                 "UPDATE tasks SET status = 'in_progress', assignee_session = %s,"
                 " version = version + 1, updated_at = now() WHERE id = %s AND status = 'open'"
-                " RETURNING id",
+                " RETURNING project",
                 (actor.session_id, task_id),
             )
-            if await cur.fetchone() is None:
+            claimed = await cur.fetchone()
+            if claimed is None:
                 return None
+            (project,) = claimed
             await append_event(
                 conn, task_id, actor, "status_changed", {"from": "open", "to": "in_progress"}
             )
             await append_event(conn, task_id, actor, "updated", {"fields": ["assignee_session"]})
+            await enqueue_task_updated(
+                conn,
+                actor.kind,
+                actor.session_id,
+                project,
+                task_key(task_id),
+                {"status", "assignee_session"},
+            )
             await notify_changed(conn, task_id)
             await _start_progress(conn, actor, spec_id, *spec, task_id)
         (step,) = await _step_rows(conn, "t.id = %s", (task_id,))
@@ -855,6 +879,14 @@ async def release_in_progress(
                 conn, task_id, actor, "status_changed", {"from": "in_progress", "to": "open"}
             )
             await append_event(conn, task_id, actor, "updated", {"fields": ["assignee_session"]})
+            await enqueue_task_updated(
+                conn,
+                actor.kind,
+                actor.session_id,
+                row[0],
+                task_key(task_id),
+                {"status", "assignee_session"},
+            )
             await notify_changed(conn, task_id)
         detail = {
             "fields": ["status", "assignee_session"],

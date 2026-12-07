@@ -23,7 +23,13 @@ from agents_taskboard.db.events import append_event, notify_changed
 from agents_taskboard.db.hook_events import enqueue_hook_event
 from agents_taskboard.db.notices import enqueue_approval_notice, enqueue_decision_notice
 from agents_taskboard.db.scope import scoped
-from agents_taskboard.db.specs import NotFound, approve_on_last_answer, lock_spec, spec_key
+from agents_taskboard.db.specs import (
+    NotFound,
+    approve_on_last_answer,
+    lock_spec,
+    notify_owner,
+    spec_key,
+)
 from agents_taskboard.db.tasks import BadCursor, task_key, task_url, touch_task
 
 USER = Actor(kind="user")
@@ -309,7 +315,11 @@ async def _after_answer(
     session); a No-go never approves."""
     if go and await approve_on_last_answer(conn, USER, spec, task_id, decision_id):
         return
-    await sync_blocked(conn, USER, spec["id"], owner_session=asking_session)
+    moved = await sync_blocked(conn, USER, spec["id"], owner_session=asking_session)
+    if moved is not None and moved.to_status in ("approved", "in_progress"):
+        return  # the queued start sends the spec prompt to the live hive (S-269 autostart)
+    if (spec["assignee_session"] or spec["created_by_session"]) != asking_session:
+        await notify_owner(conn, USER, spec)  # else the asker already gets the decision notice
 
 
 async def _decision_spec(conn: psycopg.AsyncConnection, decision_id: int) -> int | None:

@@ -17,6 +17,7 @@ from psycopg.types.json import Jsonb
 from agents_taskboard.api.actors import Actor
 from agents_taskboard.db.blocked import sync_blocked
 from agents_taskboard.db.events import append_event, notify_changed
+from agents_taskboard.db.hook_events import enqueue_task_updated
 from agents_taskboard.db.scope import scoped
 from agents_taskboard.db.specs import check_body, spec_key
 
@@ -277,25 +278,35 @@ async def patch_task(  # noqa: C901, PLR0912
                 await append_event(
                     conn, task_id, actor, "labels_changed", {"labels": new, "removed": removed}
                 )
+        await enqueue_task_updated(
+            conn,
+            actor.kind,
+            actor.session_id,
+            changed.get("project", row["project"]),
+            task_key(task_id),
+            changed,
+        )
         await notify_changed(conn, task_id)
         return True
 
 
-async def touch_task(conn: psycopg.AsyncConnection, actor: Actor, task_id: int) -> None:
-    """Bump updated_at (this also row-locks the task); NotFound when it is absent or outside
-    the actor's projects."""
+async def touch_task(conn: psycopg.AsyncConnection, actor: Actor, task_id: int) -> str:
+    """Bump updated_at (this also row-locks the task) and return the task's project; NotFound
+    when it is absent or outside the actor's projects."""
     scope, scope_params = scoped(actor)
     cur = await conn.execute(
-        f"UPDATE tasks t SET updated_at = now() WHERE t.id = %s{scope} RETURNING t.id",
+        f"UPDATE tasks t SET updated_at = now() WHERE t.id = %s{scope} RETURNING t.project",
         (task_id, *scope_params),
     )
-    if await cur.fetchone() is None:
+    row = await cur.fetchone()
+    if row is None:
         raise NotFound
+    return row[0]
 
 
 async def add_comment(conn: psycopg.AsyncConnection, actor: Actor, task_id: int, body: str) -> None:
     async with conn.transaction():
-        await touch_task(conn, actor, task_id)
+        project = await touch_task(conn, actor, task_id)
         cur = await conn.execute(
             "INSERT INTO comments (task_id, author_kind, author_session, author_slug, body)"
             " VALUES (%s, %s, %s, %s, %s) RETURNING id",
@@ -303,6 +314,9 @@ async def add_comment(conn: psycopg.AsyncConnection, actor: Actor, task_id: int,
         )
         comment_id = (await cur.fetchone())[0]
         await append_event(conn, task_id, actor, "comment_added", {"comment_id": comment_id})
+        await enqueue_task_updated(
+            conn, actor.kind, actor.session_id, project, task_key(task_id), {"comment"}
+        )
         await notify_changed(conn, task_id)
 
 
