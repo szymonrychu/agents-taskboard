@@ -136,9 +136,10 @@ async def test_notifier_posts_body_and_marks_sent(service_client, pool, conn):
     assert await send_next_hook_event(pool, sender(handler), 0.05, 0.1) is None
 
 
-async def test_notifier_drops_on_404(service_client, pool, conn):
+@pytest.mark.parametrize("status", [404, 422])
+async def test_notifier_drops_on_permanent_refusal(service_client, pool, conn, status):
     await make_spec(service_client)
-    r = await send_next_hook_event(pool, sender(lambda req: httpx.Response(404)), 0.05, 0.1)
+    r = await send_next_hook_event(pool, sender(lambda req: httpx.Response(status)), 0.05, 0.1)
     assert r is True
     assert events(conn)[0][6] == "sent"
 

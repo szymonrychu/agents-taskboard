@@ -1,4 +1,4 @@
-"""The notifier: pushes each pending hook event to the orchestrator route (404: dropped), and
+"""The notifier: pushes each pending hook event to the orchestrator route (404 or 422: dropped), and
 sends each pending notice to its session as a content-free chat message, except
 an approval notice, which carries the verdict and the user's note. Each loop pass first expires
 due approvals.
@@ -193,14 +193,16 @@ class HookEventSender:
         await self._http.aclose()
 
     async def send(self, body: dict[str, str | None]) -> bool:
-        """True: delivered. False: the route is not deployed (404), a permanent drop.
+        """True: delivered. False: a permanent drop, the route is not deployed (404) or the
+        orchestrator refuses the event body (422, e.g. a kind it does not know yet).
         OrchestratorUnavailable on a connection error or any other status, so the caller
         retries."""
         try:
             resp = await self._http.post(self.PATH, json=body)
         except httpx.HTTPError as exc:
             raise OrchestratorUnavailable(f"POST {self.PATH}: {exc!r}") from exc
-        if resp.status_code == 404:
+        if resp.status_code in (404, 422):
+            log.info("POST %s answered HTTP %s: permanent drop", self.PATH, resp.status_code)
             return False
         if resp.status_code != 200:
             raise OrchestratorUnavailable(f"POST {self.PATH}: HTTP {resp.status_code}")
@@ -211,8 +213,8 @@ async def send_next_hook_event(
     pool: AsyncConnectionPool, sender: HookEventSender, backoff_base: float, backoff_max: float
 ) -> bool | None:
     """Push one due pending hook event. None: nothing due; True: ended (delivered, or dropped
-    because the route answered 404); False: the send failed, the row stays pending on its own
-    retry schedule."""
+    because the orchestrator answered 404 or 422); False: the send failed, the row stays
+    pending on its own retry schedule."""
     async with pool.connection() as conn:
         event = await claim_hook_event(conn)
         if event is None:
@@ -225,7 +227,7 @@ async def send_next_hook_event(
         else:
             failed = None
             if not delivered:
-                log.info("hook event %s dropped: route %s not deployed", event.id, sender.PATH)
+                log.info("hook event %s dropped", event.id)
             await mark_hook_event_sent(conn, event.id)
             return True
     async with pool.connection() as conn:
