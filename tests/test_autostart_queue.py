@@ -338,6 +338,24 @@ async def test_gone_preset_holds_as_preset_not_found_with_one_comment(pool, conn
     assert row(conn, a)[:4] == ("handled", "started", None, None)
 
 
+async def test_unknown_preset_is_not_retried_within_the_backoff(pool, conn, fake, client):
+    _, a, _ = await queued(pool, "a", str(uuid.uuid4()))
+    await configure(pool, "a", 2, 90)
+    stub = StubUsage(LOW)
+    calls = []
+    real = client.create_session
+
+    async def counting(*args, **kwargs):
+        calls.append(1)
+        return await real(*args, **kwargs)
+
+    client.create_session = counting
+    assert await run_queues(pool, client, stub, 60.0, 600.0) is True
+    assert await run_queues(pool, client, stub, 60.0, 600.0) is False
+    assert len(calls) == 1
+    assert row(conn, a)[:2] == ("queued", None)
+
+
 @pytest.mark.parametrize("status", [400, 403, 422])
 async def test_permanent_4xx_on_create_fails_the_start(pool, conn, fake, client, preset, status):
     spec_id, a, _ = await queued(pool, "a", preset)
@@ -610,3 +628,17 @@ async def test_queue_is_ordered_by_spec_id_and_manual_move_wins(pool, conn, fake
         assert (await repo.queue_head(c, "a")).spec_id == low[0]
         await repo.move(c, high[1], position=1, before=None)
         assert (await repo.queue_head(c, "a")).spec_id == high[0]
+
+
+async def test_requeued_nudged_low_spec_id_becomes_head(pool, conn, fake, client, preset):
+    low, low_start, _ = await queued(pool, "a5", preset, enqueue=False)
+    await queued(pool, "a30", preset)
+    async with pool.connection() as c:
+        await c.execute(
+            "UPDATE spec_starts SET status = 'handled', mode = 'nudged', finished_at = now()"
+            " WHERE id = %s",
+            (low_start,),
+        )
+        await c.execute("UPDATE specs SET status = 'approved' WHERE id = %s", (low,))
+        assert await repo.requeue_nudged(c, low_start, low, "a")
+        assert (await repo.queue_head(c, "a")).spec_id == low

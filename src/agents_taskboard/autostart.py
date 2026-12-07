@@ -31,7 +31,7 @@ from agents_taskboard.db import spec_starts
 from agents_taskboard.db.events import append_spec_event, notify_spec_changed
 from agents_taskboard.db.project_settings import AutostartSettings, settings_for
 from agents_taskboard.db.spec_starts import SpecStart, SpecStartStore
-from agents_taskboard.db.specs import add_comment as add_spec_comment
+from agents_taskboard.db.specs import add_plain_comment as add_plain_spec_comment
 from agents_taskboard.db.specs import clear_assignee, spec_key, spec_owner
 from agents_taskboard.db.steps import gate_task_id
 from agents_taskboard.db.tasks import add_comment
@@ -220,6 +220,26 @@ async def _drop_invalid(conn, start: SpecStart, from_status: str, reason: str) -
     return True
 
 
+async def _hold_preset_not_found(
+    pool: AsyncConnectionPool,
+    start: SpecStart,
+    now: datetime,
+    backoff_base: float,
+    backoff_max: float,
+) -> bool:
+    """Put the start back at the head with a backoff so the next pass does not hammer the
+    orchestrator; the first hold comments and notifies, later ones change nothing visible."""
+    async with pool.connection() as conn:
+        if not await spec_starts.requeue_head(conn, start.id, "preset_not_found", now):
+            return False
+        await spec_starts.retry_later(conn, start.id, "queued", backoff_base, backoff_max)
+        if start.hold_reason == "preset_not_found":
+            return False
+        await _post_hold_comment(conn, start, "preset_not_found")
+        await notify_spec_changed(conn, start.spec_id)
+    return True
+
+
 async def _dispatch_start(  # noqa: PLR0911
     pool: AsyncConnectionPool,
     client: OrchestratorClient,
@@ -255,12 +275,7 @@ async def _dispatch_start(  # noqa: PLR0911
         return moved
     except NotFound:
         log.warning("spec start %s: preset %s not found, held", start.id, start.preset_id)
-        async with pool.connection() as conn:
-            moved = await spec_starts.requeue_head(conn, start.id, "preset_not_found", now)
-            if moved and start.hold_reason != "preset_not_found":
-                await _post_hold_comment(conn, start, "preset_not_found")
-            await notify_spec_changed(conn, start.spec_id)
-        return moved
+        return await _hold_preset_not_found(pool, start, now, backoff_base, backoff_max)
     except OrchestratorError as exc:
         # a permanent 4xx (422 unknown project, 400, 403) never succeeds on retry and would block
         # the project's queue at the head: fail the start instead
@@ -335,18 +350,7 @@ async def _post_hold_comment(conn, head: SpecStart, reason: str) -> None:
     if gate is not None:
         await add_comment(conn, AUTOSTART_ACTOR, gate, body)
     else:
-        await add_spec_comment(
-            conn,
-            AUTOSTART_ACTOR,
-            head.spec_id,
-            path=None,
-            version=None,
-            anchor=None,
-            body=body,
-            suggestion=None,
-            attachments=[],
-            client_key=None,
-        )
+        await add_plain_spec_comment(conn, AUTOSTART_ACTOR, head.spec_id, body)
 
 
 async def _serve_project(  # noqa: C901, PLR0911

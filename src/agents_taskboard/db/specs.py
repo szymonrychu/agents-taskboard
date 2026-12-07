@@ -971,6 +971,24 @@ async def _require_document(
             raise NotFound
 
 
+async def add_plain_comment(
+    conn: psycopg.AsyncConnection, actor: Actor, spec_id: int, body: str
+) -> tuple[dict[str, Any], bool]:
+    """A spec-level comment with no anchor, suggestion or attachments."""
+    return await add_comment(
+        conn,
+        actor,
+        spec_id,
+        path=None,
+        version=None,
+        anchor=None,
+        body=body,
+        suggestion=None,
+        attachments=[],
+        client_key=None,
+    )
+
+
 async def add_comment(
     conn: psycopg.AsyncConnection,
     actor: Actor,
