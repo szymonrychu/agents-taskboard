@@ -610,7 +610,8 @@ async def test_nudged_start_of_ended_owner_requeues_only_while_approved(
     if requeued:
         assert (status, mode, assignee) == ("queued", None, None)
     else:
-        assert (status, mode, assignee) == ("handled", "nudged", owner)
+        # the ended owner's in_progress spec is released instead (S-269), its start stays
+        assert (status, mode, assignee) == ("handled", "nudged", None)
 
 
 async def test_queue_is_ordered_by_spec_id_and_manual_move_wins(pool, conn, fake, client, preset):
@@ -642,3 +643,89 @@ async def test_requeued_nudged_low_spec_id_becomes_head(pool, conn, fake, client
         await c.execute("UPDATE specs SET status = 'approved' WHERE id = %s", (low,))
         assert await repo.requeue_nudged(c, low_start, low, "a")
         assert (await repo.queue_head(c, "a")).spec_id == low
+
+
+async def working(pool, owner: str, blocked: bool = False) -> tuple[int, int, int]:
+    """An in_progress spec (blocked over it with `blocked`) assigned to `owner`, whose step 1 the
+    owner claimed and step 2 is open: (spec, step 1, step 2)."""
+    async with pool.connection() as conn:
+        status, previous = ("blocked", "in_progress") if blocked else ("in_progress", None)
+        cur = await conn.execute(
+            "INSERT INTO specs (name, title, project, created_by_kind, status, previous_status,"
+            " assignee_session, assignee_slug) VALUES ('w', 't', 'a', 'user', %s, %s, %s, 'x')"
+            " RETURNING id",
+            (status, previous, owner),
+        )
+        spec_id = (await cur.fetchone())[0]
+        steps = []
+        for n, (state, assignee) in enumerate((("in_progress", owner), ("open", None)), 1):
+            cur = await conn.execute(
+                "INSERT INTO tasks (title, kind, status, created_by_kind, spec_id, project, step,"
+                " assignee_session) VALUES ('s', 'task', %s, 'user', %s, 'a', %s, %s)"
+                " RETURNING id",
+                (state, spec_id, n, assignee),
+            )
+            steps.append((await cur.fetchone())[0])
+    return spec_id, *steps
+
+
+def spec_state(conn, spec_id) -> tuple:
+    return conn.execute(
+        "SELECT status, previous_status, assignee_session FROM specs WHERE id = %s", (spec_id,)
+    ).fetchone()
+
+
+def task_state(conn, task_id) -> tuple:
+    return conn.execute(
+        "SELECT status, assignee_session FROM tasks WHERE id = %s", (task_id,)
+    ).fetchone()
+
+
+def spec_starts_of(conn, spec_id) -> list[tuple]:
+    return conn.execute(
+        "SELECT trigger, status FROM spec_starts WHERE spec_id = %s ORDER BY id", (spec_id,)
+    ).fetchall()
+
+
+@pytest.mark.parametrize(
+    ("owner_state", "blocked"), [("gone", False), ("stopped", False), ("stopped", True)]
+)
+async def test_in_progress_spec_of_ended_session_returns_to_approved(
+    pool, conn, fake, client, owner_state, blocked
+):
+    add_session(fake, "a")  # an unrelated live session: the list is not empty
+    owner = str(uuid.uuid4()) if owner_state == "gone" else add_session(fake, "a", "stopped")
+    spec_id, claimed, waiting = await working(pool, owner, blocked)
+    assert await run(pool, client) is True
+    expected = ("blocked", "approved", None) if blocked else ("approved", None, None)
+    assert spec_state(conn, spec_id) == expected
+    assert task_state(conn, claimed) == ("open", None)
+    assert task_state(conn, waiting) == ("open", None)
+    assert spec_starts_of(conn, spec_id) == [("unblock", "new")]
+    (detail,) = events(conn, spec_id, "spec_updated")
+    assert detail["by"] == "session_ended" and detail["status"]["to"] == "approved"
+    assert await run(pool, client) is False
+
+
+@pytest.mark.parametrize("live", ["assignee", "step_assignee", "impl_slug"])
+async def test_live_session_keeps_spec_in_progress(pool, conn, fake, client, live):
+    owner = add_session(fake, "a", "stopped" if live != "assignee" else "active")
+    spec_id, claimed, _ = await working(pool, owner)
+    if live == "step_assignee":
+        other = add_session(fake, "a")
+        conn.execute("UPDATE tasks SET assignee_session = %s WHERE id = %s", (other, claimed))
+    elif live == "impl_slug":
+        fake.sessions[add_session(fake, "a")]["slug"] = start_slug(spec_id, 1)
+    await run(pool, client)
+    assert spec_state(conn, spec_id)[0] == "in_progress"
+    assert spec_starts_of(conn, spec_id) == []
+
+
+async def test_failing_session_list_releases_nothing(pool, conn, fake, client):
+    owner = add_session(fake, "a", "stopped")
+    spec_id, claimed, _ = await working(pool, owner)
+    fake.fail_next("list_sessions", 503)
+    await run(pool, client)
+    assert spec_state(conn, spec_id) == ("in_progress", None, owner)
+    assert task_state(conn, claimed) == ("in_progress", owner)
+    assert spec_starts_of(conn, spec_id) == []

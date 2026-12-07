@@ -776,6 +776,9 @@ async def test_open_approval_blocks_approvable_not_gate(service_client, web_clie
     )
     assert r.status_code == 409 and r.json()["error"]["code"] == "decisions_open"
     await web_client.post(f"{TASKS}/{other}/decisions/{q}/answer", json={"choice": 0})
-    # the last answer approves the spec; the open approval keeps it blocked over approved
+    # the open approval holds the auto-approve back (S-269); answering it approves the spec
     spec = (await web_client.get(f"{SPECS}/{key}")).json()
-    assert (spec["status"], spec["previous_status"]) == ("blocked", "approved")
+    assert (spec["status"], spec["previous_status"]) == ("blocked", "draft")
+    await web_client.post(f"{TASKS}/{own}/decisions/{approval}/answer", json={"choice": 0})
+    spec = (await web_client.get(f"{SPECS}/{key}")).json()
+    assert (spec["status"], spec["previous_status"]) == ("approved", None)
