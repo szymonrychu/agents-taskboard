@@ -187,13 +187,13 @@ def _require_spec(row: dict[str, Any], changes: dict[str, Any], changed: dict[st
     cascade, keeps the link) and for a spec-less task made open or in progress without a spec;
     rows from before every task needed a spec may still close or go back to idea."""
     if "project" in changed and "spec_id" not in changes and row["spec_id"] is not None:
-        raise SpecRequired
+        raise SpecRequired("a project move needs a new spec")
     if (
         changed.get("status") in ("open", "in_progress")
         and row["spec_id"] is None
         and changes.get("spec_id") is None
     ):
-        raise SpecRequired
+        raise SpecRequired("a task needs a spec before it can be open or in progress")
 
 
 async def patch_task(  # noqa: C901, PLR0912

@@ -622,6 +622,8 @@ async def test_task_cannot_leave_its_spec(service_client, web_client, any_projec
     for body in ({"spec": None}, {"project": "b"}):
         r = await web_client.patch(url, json={"version": 1, **body})
         assert (r.status_code, r.json()["error"]["code"]) == (422, "spec_required"), body
+        if "project" in body:
+            assert r.json()["error"]["message"] == "a project move needs a new spec"
     assert (await web_client.patch(url, json={"version": 1, "title": "x"})).status_code == 200
 
 
@@ -707,6 +709,9 @@ async def test_specless_task_cannot_become_open_or_in_progress(web_client, conn,
     key = add_specless_task(conn, start)
     r = await web_client.patch(f"{TASKS}/{key}", json={"version": 1, "status": target})
     assert (r.status_code, r.json()["error"]["code"]) == (422, "spec_required"), r.text
+    assert r.json()["error"]["message"] == (
+        "a task needs a spec before it can be open or in progress"
+    )
     assert conn.execute("SELECT status FROM tasks WHERE id = %s", (int(key[2:]),)).fetchone() == (
         start,
     )
