@@ -53,7 +53,7 @@ PROJECT_422 = (
 
 TASK_CREATE_422 = (
     "invalid request (invalid_request, unknown_project, project_archived, project_mismatch,"
-    " spec_required: a kind=task create without a spec)"
+    " spec_required: a create, a PATCH spec null or a project move without a spec)"
 )
 SPEC_CREATE_422 = (
     "invalid request (invalid_request, unknown_project, project_archived, spec_documents_missing:"
@@ -66,7 +66,8 @@ SPEC_ERRORS = {
     404: "no such spec, document or comment (not_found)",
     409: (
         "conflict (name_taken, already_resolved, already_decided, step_in_progress,"
-        " decisions_open, with decisions on an agent approval; not_queued on the queue routes)"
+        " decisions_open, with decisions on an agent approval; spec_has_tasks on delete; not_queued"
+        " on the queue routes)"
     ),
     412: (
         "changed since it was read (stale_version, with current_version on a document or the"
@@ -98,7 +99,7 @@ ROUTE_ERRORS: dict[tuple[str, str], tuple[int, ...]] = {
     ("post", "/specs"): (403, 409, 413, 422, 503),
     ("get", "/specs/{key}"): (403, 404),
     ("patch", "/specs/{key}"): (403, 404, 409, 412, 422, 503),
-    ("delete", "/specs/{key}"): (403, 404),
+    ("delete", "/specs/{key}"): (403, 404, 409),
     ("get", "/specs/{key}/docs"): (403, 404),
     ("get", "/specs/{key}/docs/{path}"): (403, 404, 422),
     ("put", "/specs/{key}/docs/{path}"): (403, 404, 412, 413, 422),

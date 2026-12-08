@@ -45,6 +45,10 @@ class SpecMoved(Exception):
     """The spec named for the task changed project after it was looked up."""
 
 
+class SpecRequired(Exception):
+    """A project move of a task with a spec, without a new spec."""
+
+
 class SpecGone(Exception):
     """The spec named for the task was deleted after it was looked up."""
 
@@ -205,7 +209,7 @@ async def patch_task(  # noqa: C901, PLR0912
         changed = {k: v for k, v in changes.items() if row[k] != v}
         if "project" in changed and "spec_id" not in changes and row["spec_id"] is not None:
             # a move leaves the spec; only the spec's own move (FK cascade) keeps the link
-            changed["spec_id"] = None
+            raise SpecRequired
         if not changed:
             return False
         if "body" in changed and row["step"] is not None:

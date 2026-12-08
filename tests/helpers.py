@@ -37,11 +37,11 @@ async def post_spec(client: httpx.AsyncClient, json: dict[str, Any], headers=Non
 
 
 async def post_task(client: httpx.AsyncClient, json: dict[str, Any], headers=None):
-    """POST /tasks; a kind=task body without a spec gets a fresh valid spec in the same project,
+    """POST /tasks; a body without a spec gets a fresh valid spec in the same project,
     created by the same caller. When that spec create fails (a project the caller may not use or
     that does not exist), the task goes without a spec and reports the project error itself."""
     body = dict(json)
-    if body.get("kind", "task") == "task" and "spec" not in body:
+    if "spec" not in body:
         project = {"project": body["project"]} if "project" in body else {}
         spec = await post_spec(client, project, headers)
         if spec.status_code == 201:  # else the task create reports the same project error

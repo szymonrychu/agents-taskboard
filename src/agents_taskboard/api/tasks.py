@@ -108,7 +108,7 @@ def build_router(actor_dep: Callable[..., Actor]) -> APIRouter:  # noqa: C901, P
         else:
             project = body.project or actor.default_project()
         await require_target(request, actor, project)
-        if body.kind == "task" and spec_id is None:
+        if spec_id is None:
             raise ApiError(
                 422, "spec_required", "a task needs a spec: create the spec first, then the task"
             )
@@ -216,12 +216,11 @@ def build_router(actor_dep: Callable[..., Actor]) -> APIRouter:  # noqa: C901, P
             changes["assignee_session"] = assignee
         if "spec" in body.model_fields_set:
             if body.spec is None:
-                changes["spec_id"] = None
-            else:
-                changes["spec_id"], spec_project = await resolve_spec(request, actor, body.spec)
-                if "project" in changes:
-                    _mismatch(changes["project"], spec_project)
-                changes["project"] = spec_project
+                raise ApiError(422, "spec_required", "a task cannot leave its spec")
+            changes["spec_id"], spec_project = await resolve_spec(request, actor, body.spec)
+            if "project" in changes:
+                _mismatch(changes["project"], spec_project)
+            changes["project"] = spec_project
         if not changes:
             raise ApiError(422, "invalid_request", "no fields to change")
         if "project" in changes:
@@ -237,6 +236,8 @@ def build_router(actor_dep: Callable[..., Actor]) -> APIRouter:  # noqa: C901, P
             raise ApiError(412, "stale_version", "task changed since it was read") from None
         except repo.SpecMoved:
             raise ApiError(422, "project_mismatch", "the spec moved to another project") from None
+        except repo.SpecRequired:
+            raise ApiError(422, "spec_required", "a project move needs a new spec") from None
         except repo.SpecGone:
             raise ApiError(404, "not_found", "the spec was deleted") from None
         except specs_repo.TooLarge as exc:

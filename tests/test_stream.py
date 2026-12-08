@@ -376,7 +376,7 @@ async def test_replay_respects_project_filter(web_app, service_client, conn):
     a = (await create(service_client, agent(projects="a"), project="a", kind="idea"))["key"]
     b = (await create(service_client, agent(projects="b"), project="b", kind="idea"))["key"]
     await make_spec(service_client, agent(projects="a"), name="sa")
-    mark = 0
+    mark = last_event_id(conn)
     await comment(service_client, a, agent(projects="a"))
     await comment(service_client, b, agent(projects="b"))
     async with (
