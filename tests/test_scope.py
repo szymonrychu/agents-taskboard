@@ -59,6 +59,12 @@ async def make_task(client, project: str, **body) -> dict:
     return r.json()
 
 
+async def spec_in(client, project: str, headers) -> str:
+    r = await post_spec(client, json={"project": project}, headers=headers)
+    assert r.status_code == 201, r.text
+    return r.json()["key"]
+
+
 async def seed(client) -> tuple[str, int, int]:
     """A task of project a with one todo item and one open decision asked by S1."""
     task = await make_task(client, "a")
@@ -195,8 +201,9 @@ async def test_move_into_another_project_403(service_client, conn):
 
 async def test_star_agent_moves_task_and_logs_event(service_client, conn):
     task = await make_task(service_client, "a")
+    spec = await spec_in(service_client, "b", scope("*"))
     r = await service_client.patch(
-        f"{TASKS}/{task['key']}", json={"version": 1, "project": "b"}, headers=scope("*")
+        f"{TASKS}/{task['key']}", json={"version": 1, "spec": spec}, headers=scope("*")
     )
     assert r.status_code == 200, r.text
     assert (r.json()["project"], r.json()["version"]) == ("b", 2)
@@ -313,7 +320,9 @@ async def test_unreachable_orchestrator_503(web_client):
 
 async def test_patch_unchanged_archived_project_ok_move_into_archived_422(service_client, conn):
     task = await make_task(service_client, "a", kind="idea")
-    conn.execute("UPDATE tasks SET project = 'old' WHERE id = %s", (int(task["key"][2:]),))
+    conn.execute(
+        "UPDATE tasks SET project = 'old', spec_id = NULL WHERE id = %s", (int(task["key"][2:]),)
+    )
     url = f"{TASKS}/{task['key']}"
     r = await service_client.patch(
         url, json={"version": 1, "project": "old", "title": "renamed"}, headers=scope("*")
@@ -457,8 +466,9 @@ async def test_multi_project_create_defaults_home_and_moves_within_list(service_
     r = await post_task(service_client, json={"title": "t", "project": "c"}, headers=caller)
     assert (r.status_code, r.json()["error"]["code"]) == (403, "project_forbidden")
     task = await make_task(service_client, "a")
+    spec = await spec_in(service_client, "b", caller)
     r = await service_client.patch(
-        f"{TASKS}/{task['key']}", json={"version": 1, "project": "b"}, headers=caller
+        f"{TASKS}/{task['key']}", json={"version": 1, "spec": spec}, headers=caller
     )
     assert (r.status_code, r.json()["project"]) == (200, "b")
     r = await service_client.patch(
