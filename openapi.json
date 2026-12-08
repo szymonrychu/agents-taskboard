@@ -6420,7 +6420,7 @@
                 }
               }
             },
-            "description": "invalid request (invalid_request, unknown_project, project_archived, project_mismatch)"
+            "description": "invalid request (invalid_request, unknown_project, project_archived, project_mismatch, spec_required: a PATCH spec null, a project move without a spec, or status open or in_progress on a task that has no spec and gets none in the same patch)"
           },
           "503": {
             "content": {

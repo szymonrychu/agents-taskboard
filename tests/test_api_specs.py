@@ -6,7 +6,7 @@ import httpx
 import pytest
 from agents_common.fake_orchestrator import FakeOrchestrator
 from agents_common.orchestrator import OrchestratorClient
-from helpers import PLAN_BODY, post_spec, valid_docs
+from helpers import PLAN_BODY, post_spec, post_task, valid_docs
 from test_api_tasks import S1, S2, agent
 from test_scope import ORCH, orchestrator
 
@@ -478,3 +478,13 @@ async def test_create_with_research_topic_document_is_201(service_client, eol):
     ]
     r = await _create(service_client, docs)
     assert r.status_code == 201, r.text
+
+
+async def test_delete_spec_with_a_linked_task_is_409_spec_has_tasks(service_client, web_client):
+    spec = await make_spec(service_client)
+    r = await post_task(web_client, json={"title": "t", "spec": spec["key"]})
+    assert r.status_code == 201, r.text
+    url = f"{SPECS}/{spec['key']}"
+    r = await web_client.delete(url)
+    assert (r.status_code, r.json()["error"]["code"]) == (409, "spec_has_tasks"), r.text
+    assert (await web_client.get(url)).status_code == 200

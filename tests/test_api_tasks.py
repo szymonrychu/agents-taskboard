@@ -622,6 +622,8 @@ async def test_task_cannot_leave_its_spec(service_client, web_client, any_projec
     for body in ({"spec": None}, {"project": "b"}):
         r = await web_client.patch(url, json={"version": 1, **body})
         assert (r.status_code, r.json()["error"]["code"]) == (422, "spec_required"), body
+        if "project" in body:
+            assert r.json()["error"]["message"] == "a project move needs a new spec"
     assert (await web_client.patch(url, json={"version": 1, "title": "x"})).status_code == 200
 
 
@@ -690,3 +692,46 @@ async def test_task_with_a_spec_is_created(service_client):
         TASKS, json={"title": "t", "spec": spec.json()["key"]}, headers=agent()
     )
     assert r.status_code == 201, r.text
+
+
+def add_specless_task(conn, status: str) -> str:
+    """A task row from before every task needed a spec (the live DB still holds some)."""
+    row = conn.execute(
+        "INSERT INTO tasks (title, kind, status, created_by_kind, project)"
+        " VALUES ('old', 'task', %s, 'user', 'a') RETURNING id",
+        (status,),
+    ).fetchone()
+    return f"T-{row[0]}"
+
+
+@pytest.mark.parametrize(("start", "target"), [("idea", "open"), ("open", "in_progress")])
+async def test_specless_task_cannot_become_open_or_in_progress(web_client, conn, start, target):
+    key = add_specless_task(conn, start)
+    r = await web_client.patch(f"{TASKS}/{key}", json={"version": 1, "status": target})
+    assert (r.status_code, r.json()["error"]["code"]) == (422, "spec_required"), r.text
+    assert r.json()["error"]["message"] == (
+        "a task needs a spec before it can be open or in progress"
+    )
+    assert conn.execute("SELECT status FROM tasks WHERE id = %s", (int(key[2:]),)).fetchone() == (
+        start,
+    )
+
+
+async def test_specless_idea_becomes_open_with_a_spec_in_the_same_patch(
+    service_client, web_client, conn, any_project
+):
+    spec = await make_spec(service_client, "a")
+    key = add_specless_task(conn, "idea")
+    r = await web_client.patch(
+        f"{TASKS}/{key}", json={"version": 1, "status": "open", "spec": spec}
+    )
+    assert r.status_code == 200, r.text
+    assert (r.json()["status"], r.json()["spec"]) == ("open", spec)
+
+
+@pytest.mark.parametrize("target", ["done", "dropped", "idea"])
+async def test_specless_task_may_still_close_or_become_idea(web_client, conn, target):
+    key = add_specless_task(conn, "open")
+    r = await web_client.patch(f"{TASKS}/{key}", json={"version": 1, "status": target})
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == target
