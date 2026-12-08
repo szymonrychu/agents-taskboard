@@ -146,12 +146,13 @@ async def test_list_filters_blocked(service_client, web_client):
     assert [s["key"] for s in r.json()["items"]] == [free]
 
 
-async def test_unlinking_the_task_unblocks(service_client, web_client):
+async def test_moving_the_task_to_another_spec_unblocks(service_client, web_client):
     key, task = await setup(service_client)
     await ask(service_client, task)
     version = (await service_client.get(f"{TASKS}/{task}", headers=agent())).json()["version"]
+    other = await make_spec(service_client, name="other")
     r = await service_client.patch(
-        f"{TASKS}/{task}", json={"version": version, "spec": None}, headers=agent()
+        f"{TASKS}/{task}", json={"version": version, "spec": other}, headers=agent()
     )
     assert r.status_code == 200, r.text
     assert view(await spec(web_client, key)) == ("draft", None, 0, 0)
@@ -254,14 +255,13 @@ async def test_expiry_unblocking_approved_spec_queues_start(service_client, web_
     assert starts(conn)[-1] == ("unblock", "new", asker_of(conn, did))
 
 
-async def test_unlinking_task_unblocking_approved_spec_queues_start(
-    service_client, web_client, conn
-):
+async def test_moving_task_unblocking_approved_spec_queues_start(service_client, web_client, conn):
     key, task = await approved_spec(service_client, web_client, conn)
     await ask(service_client, task)
     version = (await service_client.get(f"{TASKS}/{task}", headers=agent())).json()["version"]
+    other = await make_spec(service_client, name="other")
     r = await service_client.patch(
-        f"{TASKS}/{task}", json={"version": version, "spec": None}, headers=agent()
+        f"{TASKS}/{task}", json={"version": version, "spec": other}, headers=agent()
     )
     assert r.status_code == 200, r.text
     assert view(await spec(web_client, key)) == ("approved", None, 0, 0)

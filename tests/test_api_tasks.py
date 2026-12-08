@@ -604,24 +604,25 @@ async def test_explicit_other_project_422_project_mismatch(service_client, web_c
     assert (r.status_code, r.json()["error"]["code"]) == (422, "project_mismatch")
 
 
-async def test_patch_links_task_to_spec_and_unlinks(service_client, web_client, any_project):
-    spec = await make_spec(service_client, "a")
-    task = await create(web_client, {}, kind="idea")
+async def test_patch_relinks_task_to_spec(service_client, web_client, any_project):
+    first = await make_spec(service_client, "a", "s1")
+    spec = await make_spec(service_client, "a", "s2")
+    task = (await post_task(web_client, json={"title": "t", "spec": first})).json()
     r = await web_client.patch(f"{TASKS}/{task['key']}", json={"version": 1, "spec": spec})
     assert r.status_code == 200, r.text
-    assert (r.json()["project"], r.json()["spec"], r.json()["version"]) == ("a", spec, 2)
+    assert (r.json()["spec"], r.json()["version"]) == (spec, 2)
     linked = [e for e in r.json()["events"] if e["kind"] == "spec_set"]
-    assert linked and linked[0]["detail"] == {"from": None, "to": spec}
-    r = await web_client.patch(f"{TASKS}/{task['key']}", json={"version": 2, "spec": None})
-    assert (r.status_code, r.json()["spec"], r.json()["project"]) == (200, None, "a")
+    assert linked and linked[0]["detail"] == {"from": first, "to": spec}
 
 
-async def test_task_move_detaches_spec(service_client, web_client, any_project):
+async def test_task_cannot_leave_its_spec(service_client, web_client, any_project):
     spec = await make_spec(service_client, "a")
     task = (await post_task(web_client, json={"title": "t", "spec": spec})).json()
-    r = await web_client.patch(f"{TASKS}/{task['key']}", json={"version": 1, "project": "b"})
-    assert r.status_code == 200, r.text
-    assert (r.json()["project"], r.json()["spec"]) == ("b", None)
+    url = f"{TASKS}/{task['key']}"
+    for body in ({"spec": None}, {"project": "b"}):
+        r = await web_client.patch(url, json={"version": 1, **body})
+        assert (r.status_code, r.json()["error"]["code"]) == (422, "spec_required"), body
+    assert (await web_client.patch(url, json={"version": 1, "title": "x"})).status_code == 200
 
 
 async def test_spec_move_keeps_tasks_attached(service_client, web_client, any_project):
@@ -679,14 +680,8 @@ async def test_task_without_spec_is_422_spec_required_for_every_listener(
         r = await client.post(TASKS, json={"title": "t"}, headers=headers)
         assert r.status_code == 422, r.text
         assert r.json()["error"]["code"] == "spec_required"
-    r = await service_client.post(TASKS, json={"title": "t", "kind": "task"}, headers=agent())
+    r = await service_client.post(TASKS, json={"title": "t", "kind": "idea"}, headers=agent())
     assert r.status_code == 422 and r.json()["error"]["code"] == "spec_required"
-
-
-async def test_idea_without_spec_is_created(service_client):
-    r = await service_client.post(TASKS, json={"title": "i", "kind": "idea"}, headers=agent())
-    assert r.status_code == 201, r.text
-    assert r.json()["kind"] == "idea"
 
 
 async def test_task_with_a_spec_is_created(service_client):

@@ -94,6 +94,8 @@ def repo_errors(key: str) -> Iterator[None]:  # noqa: C901
         raise ApiError(
             409, "decisions_open", "open decisions on linked tasks", {"decisions": exc.decisions}
         ) from None
+    except repo.HasTasks:
+        raise ApiError(409, "spec_has_tasks", "tasks are linked to the spec") from None
     except repo.UserOnly as exc:
         raise ApiError(403, "user_only", str(exc)) from None
     except repo.AlreadyResolved:

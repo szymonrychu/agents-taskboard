@@ -227,19 +227,17 @@ async def test_list_versions_pages_newest_first(pool):
     assert "body" not in page[0]
 
 
-async def test_soft_delete_frees_name_and_detaches_tasks(pool, conn):
+async def test_soft_delete_frees_name_and_is_refused_while_tasks_are_linked(pool, conn):
     spec = await make(pool)
     sid = spec_id_of(spec)
-    task = conn.execute(
-        "INSERT INTO tasks (title, kind, status, created_by_kind, spec_id)"
-        " VALUES ('t', 'task', 'open', 'user', %s) RETURNING id",
-        (sid,),
-    ).fetchone()[0]
+    task = await _task_in(conn, sid)
+    async with pool.connection() as c:
+        with pytest.raises(repo.HasTasks):
+            await repo.soft_delete(c, USER, sid)
+    conn.execute("DELETE FROM tasks WHERE id = %s", (task,))
     async with pool.connection() as c:
         await repo.soft_delete(c, USER, sid)
         assert await repo.get_spec(c, USER, sid) is None
-    assert conn.execute("SELECT spec_id FROM tasks WHERE id = %s", (task,)).fetchone() == (None,)
-    assert conn.execute("SELECT count(*) FROM tasks").fetchone()[0] == 1
     with pytest.raises(repo.NotFound):
         await put(pool, sid, base=1)
     again = await make(pool)
@@ -321,16 +319,13 @@ async def _task_in(conn, sid: int) -> int:
     ).fetchone()[0]
 
 
-async def test_soft_delete_and_move_bump_task_versions(pool, conn):
+async def test_move_bumps_task_versions(pool, conn):
     spec = await make(pool)
     sid = spec_id_of(spec)
     moved = await _task_in(conn, sid)
     async with pool.connection() as c:
         await repo.patch_spec(c, USER, sid, 1, {"project": "b"})
     assert conn.execute("SELECT version FROM tasks WHERE id = %s", (moved,)).fetchone() == (2,)
-    async with pool.connection() as c:
-        await repo.soft_delete(c, USER, sid)
-    assert conn.execute("SELECT version FROM tasks WHERE id = %s", (moved,)).fetchone() == (3,)
 
 
 async def test_review_return_event_status_has_from_and_to(pool, conn):

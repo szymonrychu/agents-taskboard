@@ -504,18 +504,6 @@ async def test_gate_task_is_lowest_non_step_task(pool, conn):
 # -- leaving the spec ------------------------------------------------------------------------
 
 
-async def test_soft_delete_unnumbers_steps(pool, conn):
-    sid = await make_spec(pool)
-    keys = await set_steps(pool, sid, [step(1), step(2, deps=[1])], 0)
-    async with pool.connection() as c:
-        await specs.soft_delete(c, USER, sid)
-    assert conn.execute(
-        "SELECT spec_id, step FROM tasks WHERE id = ANY(%s) ORDER BY id",
-        ([task_id(k) for k in keys],),
-    ).fetchall() == [(None, None), (None, None)]
-    assert conn.execute("SELECT count(*) FROM task_deps").fetchone() == (0,)
-
-
 async def test_task_leaving_spec_loses_step_and_deps(pool, conn):
     sid = await make_spec(pool)
     keys = await set_steps(pool, sid, [step(1), step(2, deps=[1])], 0)
@@ -546,11 +534,12 @@ async def test_middle_step_leaving_spec_renumbers_and_bumps(pool, conn):
     assert conn.execute("SELECT count(*) FROM tasks WHERE spec_id = %s", (sid,)).fetchone() == (2,)
 
 
-async def test_step_moving_project_renumbers(pool, conn):
+async def test_step_moving_to_another_spec_renumbers(pool, conn):
     sid = await make_spec(pool)
+    other = await make_spec(pool, "plan-b")
     keys = await set_steps(pool, sid, steps_of(1, 2, 3), 0)
     async with pool.connection() as c:
-        assert await tasks_repo.patch_task(c, USER, task_id(keys[0]), 1, {"project": "b"})
+        assert await tasks_repo.patch_task(c, USER, task_id(keys[0]), 1, {"spec_id": other})
     items, version = await listed(pool, sid)
     assert [(i["key"], i["step"]) for i in items] == [(keys[1], 1), (keys[2], 2)]
     assert version == 2
