@@ -237,7 +237,12 @@ def build_router(actor_dep: Callable[..., Actor]) -> APIRouter:  # noqa: C901, P
         except repo.SpecMoved:
             raise ApiError(422, "project_mismatch", "the spec moved to another project") from None
         except repo.SpecRequired:
-            raise ApiError(422, "spec_required", "a project move needs a new spec") from None
+            raise ApiError(
+                422,
+                "spec_required",
+                "a project move needs a new spec; a task needs a spec before it can be open"
+                " or in progress",
+            ) from None
         except repo.SpecGone:
             raise ApiError(404, "not_found", "the spec was deleted") from None
         except specs_repo.TooLarge as exc:

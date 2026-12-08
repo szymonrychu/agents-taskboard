@@ -55,6 +55,11 @@ TASK_CREATE_422 = (
     "invalid request (invalid_request, unknown_project, project_archived, project_mismatch,"
     " spec_required: a create, a PATCH spec null or a project move without a spec)"
 )
+TASK_PATCH_422 = (
+    "invalid request (invalid_request, unknown_project, project_archived, project_mismatch,"
+    " spec_required: a PATCH spec null, a project move without a spec, or status open or"
+    " in_progress on a task that has no spec and gets none in the same patch)"
+)
 SPEC_CREATE_422 = (
     "invalid request (invalid_request, unknown_project, project_archived, spec_documents_missing:"
     " a new spec lacks research.md or research/<topic>.md, plan.md or a mermaid block in plan.md;"
@@ -138,6 +143,7 @@ PROJECT_ROUTES = {
 
 ROUTE_422 = {
     ("post", "/tasks"): TASK_CREATE_422,
+    ("patch", "/tasks/{key}"): TASK_PATCH_422,
     ("post", "/specs"): SPEC_CREATE_422,
     ("put", "/tasks/{key}/deps"): DEPS_422,
 }

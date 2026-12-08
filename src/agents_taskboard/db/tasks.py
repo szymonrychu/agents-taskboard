@@ -46,7 +46,8 @@ class SpecMoved(Exception):
 
 
 class SpecRequired(Exception):
-    """A project move of a task with a spec, without a new spec."""
+    """A project move of a task with a spec, without a new spec, or a spec-less task made open
+    or in progress without getting a spec."""
 
 
 class SpecGone(Exception):
@@ -181,6 +182,20 @@ async def _lock_specs_of(
     return ids
 
 
+def _require_spec(row: dict[str, Any], changes: dict[str, Any], changed: dict[str, Any]) -> None:
+    """Raise SpecRequired for a move that leaves the spec (only the spec's own move, the FK
+    cascade, keeps the link) and for a spec-less task made open or in progress without a spec;
+    rows from before every task needed a spec may still close or go back to idea."""
+    if "project" in changed and "spec_id" not in changes and row["spec_id"] is not None:
+        raise SpecRequired
+    if (
+        changed.get("status") in ("open", "in_progress")
+        and row["spec_id"] is None
+        and changes.get("spec_id") is None
+    ):
+        raise SpecRequired
+
+
 async def patch_task(  # noqa: C901, PLR0912
     conn: psycopg.AsyncConnection,
     actor: Actor,
@@ -207,9 +222,7 @@ async def patch_task(  # noqa: C901, PLR0912
         if row["version"] != version:
             raise StaleVersion
         changed = {k: v for k, v in changes.items() if row[k] != v}
-        if "project" in changed and "spec_id" not in changes and row["spec_id"] is not None:
-            # a move leaves the spec; only the spec's own move (FK cascade) keeps the link
-            raise SpecRequired
+        _require_spec(row, changes, changed)
         if not changed:
             return False
         if "body" in changed and row["step"] is not None:
