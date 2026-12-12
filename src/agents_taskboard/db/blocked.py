@@ -2,7 +2,10 @@
 
 A live, non-archived spec is blocked only while a task linked to it has an open decision
 (question or approval, any task status); a spec in review or approved without one shows its own
-status (the owner dropped the review clause, S-140 Q12). `previous_status` remembers the
+status (the owner dropped the review clause, S-140 Q12). A spec is also blocked while its gate
+task carries the label `blocked:owner-action` (S-306, an owner-only action is pending); an
+approval on that task answered Go removes the label, and removing it by hand recomputes the
+block. `previous_status` remembers the
 status it left and unblocking restores it. Callers run `sync_blocked` in the transaction of the
 event; it row-locks the spec itself. A block does not bump the spec version: it follows
 decisions, and a writer's PATCH stays valid across it. Lock order is spec before task
@@ -22,7 +25,15 @@ from dataclasses import dataclass
 import psycopg
 
 from agents_taskboard.api.actors import Actor
-from agents_taskboard.db.events import append_spec_event, notify_spec_changed
+from agents_taskboard.db.events import (
+    append_event,
+    append_spec_event,
+    notify_changed,
+    notify_spec_changed,
+)
+from agents_taskboard.db.hook_events import enqueue_task_updated
+
+OWNER_ACTION_LABEL = "blocked:owner-action"
 
 # the decisions that block a spec (Q12): open, any kind, on any linked task of any status; the
 # agent approval check and the gate (`open_spec_decisions`) read the same set
@@ -62,6 +73,56 @@ async def lock_task_spec(conn: psycopg.AsyncConnection, task_id: int) -> int | N
         locked = spec_id
 
 
+async def owner_action_held(conn: psycopg.AsyncConnection, spec_id: int) -> bool:
+    """Whether the spec's gate task carries the owner-action label."""
+    # imported here: steps.py imports this module
+    from agents_taskboard.db.steps import gate_task_id
+
+    gate = await gate_task_id(conn, spec_id)
+    if gate is None:
+        return False
+    cur = await conn.execute(
+        "SELECT %s = ANY(labels) FROM tasks WHERE id = %s", (OWNER_ACTION_LABEL, gate)
+    )
+    return bool((await cur.fetchone())[0])
+
+
+async def clear_owner_action(
+    conn: psycopg.AsyncConnection, actor: Actor, task_id: int, decision_id: int
+) -> bool:
+    """Remove the owner-action label from the task when it has it (a Go approval was answered);
+    returns whether it did. The caller recomputes the block."""
+    # imported here: tasks.py imports this module
+    from agents_taskboard.db.tasks import task_key
+
+    cur = await conn.execute(
+        "UPDATE tasks SET labels = array_remove(labels, %s), version = version + 1,"
+        " updated_at = now() WHERE id = %s AND %s = ANY(labels) RETURNING labels, project",
+        (OWNER_ACTION_LABEL, task_id, OWNER_ACTION_LABEL),
+    )
+    row = await cur.fetchone()
+    if row is None:
+        return False
+    labels, project = row
+    await append_event(
+        conn,
+        task_id,
+        actor,
+        "labels_changed",
+        {
+            "labels": labels,
+            "removed": [OWNER_ACTION_LABEL],
+            "by": "approval_go",
+            "decision_id": decision_id,
+        },
+    )
+    await enqueue_task_updated(
+        conn, actor.kind, actor.session_id, project, task_key(task_id), {"labels"}
+    )
+    await notify_changed(conn, task_id)
+    return True
+
+
 async def sync_blocked(
     conn: psycopg.AsyncConnection,
     actor: Actor,
@@ -85,7 +146,8 @@ async def sync_blocked(
         return None
     status, previous, project = row
     questions, approvals = await (await conn.execute(OPEN_COUNTS, (spec_id,))).fetchone()
-    want = questions + approvals > 0
+    held = await owner_action_held(conn, spec_id)
+    want = questions + approvals > 0 or held
     if want == (status == "blocked"):
         return None
     if want:
@@ -106,6 +168,7 @@ async def sync_blocked(
         "status": {"from": src, "to": dst},
         "open_questions": questions,
         "pending_approvals": approvals,
+        "owner_action": held,
     }
     event_id = await append_spec_event(conn, spec_id, actor, kind, detail)
     if dst in ("approved", "in_progress") and queue_start:

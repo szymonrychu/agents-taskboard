@@ -19,7 +19,7 @@ from psycopg.rows import class_row, dict_row
 from psycopg.types.json import Jsonb
 
 from agents_taskboard.api.actors import Actor
-from agents_taskboard.db.blocked import lock_task_spec, sync_blocked, underlying
+from agents_taskboard.db.blocked import clear_owner_action, lock_task_spec, sync_blocked, underlying
 from agents_taskboard.db.events import append_event, notify_changed
 from agents_taskboard.db.hook_events import enqueue_hook_event, enqueue_task_updated
 from agents_taskboard.db.notices import enqueue_approval_notice, enqueue_decision_notice
@@ -285,6 +285,8 @@ async def answer_decision(
         await _enqueue_answered(conn, task_id)
         if locked is not None:
             go = kind == "question" or (isinstance(answer, dict) and answer.get("choice") == 0)
+            if kind == "approval" and go:
+                await clear_owner_action(conn, USER, task_id, decision_id)
             await _after_answer(conn, locked, task_id, decision_id, asking_session, answer, go=go)
         return await get_decision(conn, USER, decision_id)
 

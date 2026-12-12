@@ -15,7 +15,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from agents_taskboard.api.actors import Actor
-from agents_taskboard.db.blocked import sync_blocked
+from agents_taskboard.db.blocked import OWNER_ACTION_LABEL, sync_blocked
 from agents_taskboard.db.events import append_event, notify_changed
 from agents_taskboard.db.hook_events import enqueue_task_updated
 from agents_taskboard.db.scope import scoped
@@ -196,7 +196,7 @@ def _require_spec(row: dict[str, Any], changes: dict[str, Any], changed: dict[st
         raise SpecRequired("a task needs a spec before it can be open or in progress")
 
 
-async def patch_task(  # noqa: C901, PLR0912
+async def patch_task(  # noqa: C901, PLR0912, PLR0915
     conn: psycopg.AsyncConnection,
     actor: Actor,
     task_id: int,
@@ -209,7 +209,7 @@ async def patch_task(  # noqa: C901, PLR0912
     scope, scope_params = scoped(actor)
     async with conn.transaction():
         specs: list[int] = []
-        if "spec_id" in changes or "project" in changes:
+        if "spec_id" in changes or "project" in changes or "labels" in changes:
             specs = await _lock_specs_of(conn, task_id, changes.get("spec_id"))
         cur = await conn.cursor(row_factory=dict_row).execute(
             "SELECT version, title, body, status, labels, assignee_session, project, spec_id,"
@@ -295,6 +295,12 @@ async def patch_task(  # noqa: C901, PLR0912
                 await append_event(
                     conn, task_id, actor, "labels_changed", {"labels": new, "removed": removed}
                 )
+            if (
+                row["spec_id"] is not None
+                and "spec_id" not in changed
+                and (OWNER_ACTION_LABEL in old) != (OWNER_ACTION_LABEL in new)
+            ):
+                await sync_blocked(conn, actor, row["spec_id"], owner_session=None)
         await enqueue_task_updated(
             conn,
             actor.kind,
