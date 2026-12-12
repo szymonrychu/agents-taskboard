@@ -196,7 +196,33 @@ def _require_spec(row: dict[str, Any], changes: dict[str, Any], changed: dict[st
         raise SpecRequired("a task needs a spec before it can be open or in progress")
 
 
-async def patch_task(  # noqa: C901, PLR0912, PLR0915
+async def _sync_owner_action(
+    conn: psycopg.AsyncConnection,
+    actor: Actor,
+    task_id: int,
+    row: dict[str, Any],
+    changed: dict[str, Any],
+) -> None:
+    """Record the label events of a labels change and re-sync the spec's blocked state when the
+    owner-action label flipped on a task that stays in its spec."""
+    old, new = row["labels"], changed["labels"]
+    added = [lab for lab in new if lab not in old]
+    removed = [lab for lab in old if lab not in new]
+    if added:
+        await append_event(conn, task_id, actor, "label_added", {"labels": added})
+    if removed:
+        await append_event(
+            conn, task_id, actor, "labels_changed", {"labels": new, "removed": removed}
+        )
+    if (
+        row["spec_id"] is not None
+        and "spec_id" not in changed
+        and (OWNER_ACTION_LABEL in old) != (OWNER_ACTION_LABEL in new)
+    ):
+        await sync_blocked(conn, actor, row["spec_id"], owner_session=None)
+
+
+async def patch_task(  # noqa: C901, PLR0912
     conn: psycopg.AsyncConnection,
     actor: Actor,
     task_id: int,
@@ -286,21 +312,7 @@ async def patch_task(  # noqa: C901, PLR0912, PLR0915
                 {"from": row["status"], "to": changed["status"]},
             )
         if "labels" in changed:
-            old, new = row["labels"], changed["labels"]
-            added = [lab for lab in new if lab not in old]
-            removed = [lab for lab in old if lab not in new]
-            if added:
-                await append_event(conn, task_id, actor, "label_added", {"labels": added})
-            if removed:
-                await append_event(
-                    conn, task_id, actor, "labels_changed", {"labels": new, "removed": removed}
-                )
-            if (
-                row["spec_id"] is not None
-                and "spec_id" not in changed
-                and (OWNER_ACTION_LABEL in old) != (OWNER_ACTION_LABEL in new)
-            ):
-                await sync_blocked(conn, actor, row["spec_id"], owner_session=None)
+            await _sync_owner_action(conn, actor, task_id, row, changed)
         await enqueue_task_updated(
             conn,
             actor.kind,

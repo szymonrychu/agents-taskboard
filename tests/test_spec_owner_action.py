@@ -1,6 +1,8 @@
 """Spec hold while the gate task carries `blocked:owner-action` (S-306): no start per answer,
 one start when a Go approval or the label removal ends the hold."""
 
+import uuid
+
 import pytest
 from test_api_steps import ask, seed_steps
 from test_api_tasks import TASKS, agent
@@ -8,9 +10,11 @@ from test_approvals import ask_approval
 from test_scope import ORCH, orchestrator
 from test_spec_blocked import answer, approved_spec, asker_of, spec, starts, view
 
+from agents_taskboard.api.actors import Actor
 from agents_taskboard.api.app import PREFIX
 from agents_taskboard.db.blocked import OWNER_ACTION_LABEL
 from agents_taskboard.db.decisions import expire_approvals
+from agents_taskboard.db.steps import release_in_progress
 from agents_taskboard.projects import ProjectLookup
 
 HOLD = [OWNER_ACTION_LABEL]
@@ -38,6 +42,10 @@ async def go(web_client, decision_id, verdict="go"):
     assert r.json()["items"][0]["result"] == "answered"
 
 
+def handle(conn) -> None:
+    conn.execute("UPDATE spec_starts SET status = 'handled', mode = 'started' WHERE status = 'new'")
+
+
 def labels_of(conn, task) -> list[str]:
     return conn.execute("SELECT labels FROM tasks WHERE id = %s", (int(task[2:]),)).fetchone()[0]
 
@@ -57,11 +65,31 @@ async def test_label_on_gate_task_blocks_spec(service_client, web_client, conn):
 
 
 async def test_answers_while_held_queue_no_start(service_client, web_client, conn):
-    key, task, _ = await held_with_approval(service_client, web_client, conn)
+    key, task = await approved_spec(service_client, web_client, conn)
+    await label(service_client, task, HOLD)
     for i in range(3):
         await answer(web_client, task, await ask(service_client, task, f"Q{i}?"))
+        handle(conn)
         assert view(await spec(web_client, key))[0] == "blocked"
-    assert [s[0] for s in starts(conn)] == ["approval"]
+        assert len(starts(conn)) == 1
+
+
+async def test_session_end_while_held_queues_no_start(service_client, web_client, conn, pool):
+    key, task = await approved_spec(service_client, web_client, conn)
+    spec_id = int(key[2:])
+    owner = str(uuid.uuid4())
+    conn.execute(
+        "UPDATE specs SET status = 'in_progress', assignee_session = %s, assignee_slug = 'x'"
+        " WHERE id = %s",
+        (owner, spec_id),
+    )
+    await label(service_client, task, HOLD)
+    assert view(await spec(web_client, key))[0] == "blocked"
+    async with pool.connection() as aconn:
+        actor = Actor(kind="agent", slug="session_ended")
+        assert await release_in_progress(aconn, actor, spec_id, owner, [])
+    assert view(await spec(web_client, key))[0] == "blocked"
+    assert len(starts(conn)) == 1
 
 
 async def test_go_clears_label_and_queues_one_start(service_client, web_client, conn):
@@ -134,11 +162,18 @@ async def test_other_label_change_does_not_move_block(service_client, web_client
     assert n == 0
 
 
-async def test_s293_replay_one_respawn(service_client, web_client, conn):
+async def test_s293_replay_one_respawn(service_client, web_client, conn, pool):
     key, task, aid = await held_with_approval(service_client, web_client, conn)
-    for i in range(4):
+    conn.execute(
+        "UPDATE decisions SET expires_at = now() - interval '1 second' WHERE id = %s", (aid,)
+    )
+    async with pool.connection() as aconn:
+        assert await expire_approvals(aconn) == 1
+    handle(conn)
+    for i in range(3):
         await answer(web_client, task, await ask(service_client, task, f"Round {i}?"))
-    assert [s[0] for s in starts(conn)] == ["approval"]
-    await go(web_client, aid)
+        handle(conn)
+    assert len(starts(conn)) == 1
+    await label(service_client, task, [])
     assert len(starts(conn)) == 2
     assert starts(conn)[-1][:2] == ("unblock", "new")
