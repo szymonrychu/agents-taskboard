@@ -40,7 +40,7 @@ from agents_taskboard.db.hook_events import enqueue_task_updated
 from agents_taskboard.db.project_settings import AutostartSettings, settings_for
 from agents_taskboard.db.spec_starts import SpecStart, SpecStartStore
 from agents_taskboard.db.specs import add_plain_comment as add_plain_spec_comment
-from agents_taskboard.db.specs import clear_assignee, spec_key, spec_owner
+from agents_taskboard.db.specs import clear_assignee, record_spec_update, spec_key, spec_owner
 from agents_taskboard.db.steps import gate_task_id, in_progress_specs, release_in_progress
 from agents_taskboard.db.tasks import add_comment, task_key
 from agents_taskboard.usage import UsageReading, usage_gate
@@ -224,10 +224,12 @@ async def _settle_new(conn, start: SpecStart, owner: str | None, nudged: object)
     await notify_spec_changed(conn, start.spec_id)
 
 
-async def _fail_rejected(conn, start: SpecStart, exc: OrchestratorError) -> None:
+async def _fail_rejected(
+    conn, start: SpecStart, exc: OrchestratorError, state: str = "new"
+) -> None:
     """A 422 (unknown_spec / spec_project_mismatch) never succeeds on retry: fail the start."""
     error = exc.code or "orchestrator_rejected"
-    if await spec_starts.mark_failed(conn, start.id, "new", error):
+    if await spec_starts.mark_failed(conn, start.id, state, error):
         await _trigger_failed(conn, start, error)
 
 
@@ -376,7 +378,11 @@ async def _dispatch_rechecked(
     if start.session_id is None:
         try:
             skipped = await _skip_for_live_owner(pool, client, start)
-        except OrchestratorUnavailable as exc:
+        except (OrchestratorError, OrchestratorUnavailable) as exc:
+            if isinstance(exc, OrchestratorError) and exc.status == 422:
+                async with pool.connection() as conn:
+                    await _fail_rejected(conn, start, exc, "in_progress")
+                return True
             return await _requeue_unavailable(pool, start, exc, backoff_base, backoff_max)
         if skipped is not None:
             return skipped
@@ -650,12 +656,11 @@ async def _clear_ended(
                 continue
             async with pool.connection() as conn:
                 for spec_id in spec_ids:
-                    if await clear_assignee(conn, spec_id, session):
+                    if after := await clear_assignee(conn, spec_id, session):
                         detail = {"fields": ["assignee_session"], "by": "session_ended"}
-                        await append_spec_event(
-                            conn, spec_id, SESSION_ENDED_ACTOR, "spec_updated", detail
+                        await record_spec_update(
+                            conn, SESSION_ENDED_ACTOR, spec_id, after, detail, approved=False
                         )
-                        await notify_spec_changed(conn, spec_id)
                         moved = True
                 for task_id in task_ids:
                     if await _clear_task_assignee(conn, task_id, session):

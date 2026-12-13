@@ -12,6 +12,7 @@ from agents_common.orchestrator import OrchestratorClient
 from agents_taskboard.api.actors import Actor
 from agents_taskboard.autostart import (
     _clear_task_assignee,
+    resume_in_progress,
     run_queues,
     start_slug,
 )
@@ -406,6 +407,29 @@ async def test_in_progress_leftover_resumes_and_adopts(pool, conn, fake, client,
     assert len(created(fake)) == 1
     assert row(conn, a)[:2] == ("handled", "started")
     assert len(events(conn, spec_id, "implementation_triggered")) == 1
+
+
+@pytest.mark.parametrize(
+    ("status", "state", "error"),
+    [
+        (422, "failed", "internal"),
+        (403, "queued", None),
+    ],
+)
+async def test_recheck_orchestrator_error_is_contained(
+    pool, conn, fake, client, preset, status, state, error
+):
+    """The live-owner recheck of an in_progress start with no session raising an orchestrator
+    error neither escapes the pass nor creates a session: a 422 fails the start, anything
+    else requeues it at the head."""
+    spec_id, a, _ = await queued(pool, "a", preset)
+    async with pool.connection() as c:
+        assert await repo.begin_start(c, a, start_slug(spec_id, 1), preset)
+    fake.fail_next("list_sessions", status)
+    assert await resume_in_progress(pool, client, 0.0, 0.0) is True
+    assert row(conn, a)[0] == state
+    assert row(conn, a)[4] == error
+    assert not created(fake)
 
 
 async def test_queued_rows_never_expire(pool, conn, fake, client, preset):
@@ -883,6 +907,10 @@ async def test_ended_session_assignments_are_cleared(pool, conn, fake, client, o
         (spec_id, None, "spec_updated", {"fields": ["assignee_session"], "by": "session_ended"}),
         (None, task_id, "updated", {"fields": ["assignee_session"]}),
     ]
+    assert conn.execute(
+        "SELECT project, actor_kind FROM hook_events WHERE spec = %s AND kind = 'spec_updated'",
+        (spec_key(spec_id),),
+    ).fetchall() == [("a", "agent")]
     assert conn.execute("SELECT version FROM tasks WHERE id = %s", (task_id,)).fetchone()[0] == 2
     assert conn.execute(
         "SELECT detail FROM hook_events WHERE task = %s AND kind = 'task_updated'",
