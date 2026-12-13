@@ -838,3 +838,64 @@ async def test_in_progress_leftover_without_session_and_with_live_owner_creates_
     assert await run(pool, client) is True
     assert created(fake) == []
     assert row(conn, a)[:2] == ("handled", "nudged")
+
+
+async def assigned_pair(pool, owner: str) -> tuple[int, int]:
+    """A review spec and an open task, both assigned to `owner`: (spec, task)."""
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "INSERT INTO specs (name, title, project, created_by_kind, status, assignee_session,"
+            " assignee_slug) VALUES ('r', 't', 'a', 'user', 'review', %s, 'x') RETURNING id",
+            (owner,),
+        )
+        spec_id = (await cur.fetchone())[0]
+        cur = await conn.execute(
+            "INSERT INTO tasks (title, kind, status, created_by_kind, spec_id, project,"
+            " assignee_session) VALUES ('t', 'task', 'open', 'user', %s, 'a', %s) RETURNING id",
+            (spec_id, owner),
+        )
+        return spec_id, (await cur.fetchone())[0]
+
+
+def assignees(conn, spec_id, task_id) -> tuple:
+    return (
+        conn.execute("SELECT assignee_session FROM specs WHERE id = %s", (spec_id,)).fetchone()[0],
+        conn.execute("SELECT assignee_session FROM tasks WHERE id = %s", (task_id,)).fetchone()[0],
+    )
+
+
+def cleared_events(conn) -> list[tuple]:
+    return conn.execute(
+        "SELECT spec_id, task_id, detail FROM events WHERE kind = 'assignee_cleared' ORDER BY id"
+    ).fetchall()
+
+
+@pytest.mark.parametrize("owner_state", ["gone", "stopped"])
+async def test_ended_session_assignments_are_cleared(pool, conn, fake, client, owner_state):
+    add_session(fake, "a")  # an unrelated live session: the list is not empty
+    owner = str(uuid.uuid4()) if owner_state == "gone" else add_session(fake, "a", "stopped")
+    spec_id, task_id = await assigned_pair(pool, owner)
+    assert await run(pool, client) is True
+    assert assignees(conn, spec_id, task_id) == (None, None)
+    detail = {"session": owner, "reason": "session_ended"}
+    assert cleared_events(conn) == [(spec_id, None, detail), (None, task_id, detail)]
+    assert await run(pool, client) is False
+
+
+async def test_live_session_assignments_are_kept(pool, conn, fake, client):
+    owner = add_session(fake, "a")
+    spec_id, task_id = await assigned_pair(pool, owner)
+    await run(pool, client)
+    assert assignees(conn, spec_id, task_id) == (owner, owner)
+    assert cleared_events(conn) == []
+
+
+@pytest.mark.parametrize("case", ["list_fails", "confirm_fails"])
+async def test_unconfirmed_end_clears_no_assignment(pool, conn, fake, client, case):
+    add_session(fake, "a")
+    owner = str(uuid.uuid4())
+    spec_id, task_id = await assigned_pair(pool, owner)
+    fake.fail_next("list_sessions" if case == "list_fails" else "get_session", 503)
+    await run(pool, client)
+    assert assignees(conn, spec_id, task_id) == (owner, owner)
+    assert cleared_events(conn) == []
