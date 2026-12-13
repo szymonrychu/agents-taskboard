@@ -797,3 +797,44 @@ async def test_queued_start_whose_spec_gained_a_live_owner_creates_no_session(
     assert events(conn, spec_id, "implementation_skipped") == [
         {"reason": "live_owner", "session": owner}
     ]
+
+
+@pytest.mark.parametrize("owner_state", ["ended", "gone"])
+async def test_queued_start_whose_recorded_owner_is_dead_creates_a_session(
+    pool, conn, fake, client, preset, owner_state
+):
+    spec_id, a, _ = await queued(pool, "a", preset)
+    await configure(pool, "a", 5, 90)
+    owner = add_session(fake, "a", "ended" if owner_state == "ended" else "active")
+    if owner_state == "gone":
+        del fake.sessions[owner]
+    conn.execute("UPDATE specs SET assignee_session = %s WHERE id = %s", (owner, spec_id))
+    assert await run(pool, client) is True
+    assert len(created(fake)) == 1
+    assert row(conn, a)[:2] == ("handled", "started")
+
+
+async def test_liveness_lookup_failure_on_the_queue_recheck_requeues_without_a_session(
+    pool, conn, fake, client, preset
+):
+    spec_id, a, _ = await queued(pool, "a", preset)
+    await configure(pool, "a", 5, 90)
+    owner = add_session(fake, "a")
+    conn.execute("UPDATE specs SET assignee_session = %s WHERE id = %s", (owner, spec_id))
+    fake.fail_next("get_session", 503)
+    await run(pool, client)
+    assert created(fake) == []
+    assert row(conn, a)[:4] == ("queued", None, 1, "orchestrator_unavailable")
+
+
+async def test_in_progress_leftover_without_session_and_with_live_owner_creates_none(
+    pool, conn, fake, client, preset
+):
+    spec_id, a, _ = await queued(pool, "a", preset)
+    async with pool.connection() as c:
+        assert await repo.begin_start(c, a, start_slug(spec_id, 1), preset)
+    owner = add_session(fake, "a")
+    conn.execute("UPDATE specs SET assignee_session = %s WHERE id = %s", (owner, spec_id))
+    assert await run(pool, client) is True
+    assert created(fake) == []
+    assert row(conn, a)[:2] == ("handled", "nudged")
