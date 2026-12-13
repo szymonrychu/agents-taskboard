@@ -224,15 +224,18 @@ async def spec_owner(
     return row[0] if row else None
 
 
-async def clear_assignee(conn: psycopg.AsyncConnection, spec_id: int, owner: str) -> bool:
-    """Clear the spec assignee when it still names `owner` (a session that ended); True when
-    this call cleared it."""
-    cur = await conn.execute(
+async def clear_assignee(
+    conn: psycopg.AsyncConnection, spec_id: int, owner: str
+) -> dict[str, Any] | None:
+    """Clear the spec assignee when it still names `owner` (a session that ended); the written
+    row (project, assignee_session, created_by_session) when this call cleared it, else None."""
+    cur = await conn.cursor(row_factory=dict_row).execute(
         "UPDATE specs SET assignee_session = NULL, assignee_slug = NULL,"
-        " version = version + 1, updated_at = now() WHERE id = %s AND assignee_session = %s",
+        " version = version + 1, updated_at = now() WHERE id = %s AND assignee_session = %s"
+        " RETURNING project, assignee_session, created_by_session",
         (spec_id, owner),
     )
-    return cur.rowcount > 0
+    return await cur.fetchone()
 
 
 async def lock_spec(conn: psycopg.AsyncConnection, actor: Actor, spec_id: int) -> dict[str, Any]:
