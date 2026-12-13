@@ -70,6 +70,7 @@ def test_applies_twice_idempotent(empty_db_url):
         "0013_hook_events.sql",
         "0014_project_preset.sql",
         "0015_task_updated_events.sql",
+        "0016_drop_external_changes.sql",
     ]
     assert run_migrations(empty_db_url, PACKAGE) == []
     with psycopg.connect(empty_db_url) as conn:
@@ -258,6 +259,7 @@ def test_migration_backfills_default(empty_db_url):
         "0013_hook_events.sql",
         "0014_project_preset.sql",
         "0015_task_updated_events.sql",
+        "0016_drop_external_changes.sql",
     ]
     with psycopg.connect(empty_db_url) as conn:
         assert conn.execute("SELECT project FROM tasks").fetchall() == [("default",)]
@@ -333,6 +335,7 @@ def test_legacy_withdrawn_row_survives_check(empty_db_url):
         "0013_hook_events.sql",
         "0014_project_preset.sql",
         "0015_task_updated_events.sql",
+        "0016_drop_external_changes.sql",
     ]
     with psycopg.connect(empty_db_url) as conn:
         row = conn.execute(
@@ -599,30 +602,6 @@ def test_plan_steps_migration_is_idempotent(conn):
     conn.execute(text)
     conn.execute(text)
     test_plan_steps_schema(conn)
-
-
-def test_external_changes_migration_is_idempotent_and_allows_linked(conn):
-    text = (resources.files(PACKAGE) / "migrations" / "0006_external_changes.sql").read_text()
-    conn.execute(text)
-    conn.execute(text)
-    task = add_task(conn)
-    conn.execute(
-        "INSERT INTO notices (task_id, session_id, reason, status)"
-        " VALUES (%s, 's1', 'linked', 'pending')",
-        (task,),
-    )
-    with pytest.raises(psycopg.errors.UniqueViolation):
-        conn.execute(
-            "INSERT INTO notices (task_id, session_id, reason, status)"
-            " VALUES (%s, 's1', 'linked', 'pending')",
-            (task,),
-        )
-    with pytest.raises(psycopg.errors.CheckViolation):
-        conn.execute(
-            "INSERT INTO notices (task_id, session_id, reason, status)"
-            " VALUES (%s, 's2', 'bogus', 'pending')",
-            (task,),
-        )
 
 
 def add_start(conn, spec, **cols) -> int:

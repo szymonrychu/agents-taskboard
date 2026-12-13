@@ -45,6 +45,7 @@ def test_migrate_applies_and_prints_names(monkeypatch, empty_db_url, capsys):
         "0013_hook_events.sql",
         "0014_project_preset.sql",
         "0015_task_updated_events.sql",
+        "0016_drop_external_changes.sql",
     ]
     assert main(["migrate"]) == 0
     assert capsys.readouterr().out == ""

@@ -32,7 +32,6 @@ from agents_taskboard.db.decisions import approval_outcome, approval_url, expire
 from agents_taskboard.db.events import (
     CHANNEL,
     SPEC_CHANNEL,
-    claim_external_events,
     claim_label_event,
     mark_scanned,
 )
@@ -44,7 +43,6 @@ from agents_taskboard.db.hook_events import (
 from agents_taskboard.db.notices import (
     claim_notice,
     enqueue_label_notice,
-    enqueue_linked_notice,
     mark_sent,
     schedule_retry,
 )
@@ -251,26 +249,6 @@ async def scan_label_events(conn: psycopg.AsyncConnection, lookup: SessionLookup
     return True
 
 
-async def scan_external_events(conn: psycopg.AsyncConnection, lookup: SessionLookup) -> bool | None:
-    """Scan one unscanned `external_change` event: queue a linked notice for the task's live
-    assignee session and every live session of the task's label audience (labels, project and
-    superleaders), except the session that made the change. None: nothing to scan.
-    A failed lookup raises and leaves the event unscanned, as in `scan_label_events`."""
-    event = await claim_external_events(conn)
-    if event is None:
-        return None
-    audience: set[str] = set()
-    if event.labels:
-        audience.update(await lookup.live_session_ids(event.labels, event.project))
-    if event.assignee_session:
-        audience.add(event.assignee_session)
-    audience.discard(event.actor_session or "")
-    for session_id in sorted(audience):
-        await enqueue_linked_notice(conn, event.task_id, session_id)
-    await mark_scanned(conn, event.id)
-    return True
-
-
 async def send_next(
     pool: AsyncConnectionPool,
     client: OrchestratorClient,
@@ -359,24 +337,20 @@ class _ScanBackoff:
         return self._resume - now
 
     async def scan(self, pool: AsyncConnectionPool, lookup: SessionLookup, now: float):
-        """The scan result (None when paused; the label result alone when the external scan
-        failed, None when the label scan failed)."""
+        """The label scan result (None when paused or when the scan failed)."""
         if now < self._resume:
             return None
-        scanned = None
         try:
             async with pool.connection() as conn:
                 scanned = await scan_label_events(conn, lookup)
-            async with pool.connection() as conn:
-                external = await scan_external_events(conn, lookup)
         except (OrchestratorError, OrchestratorUnavailable) as exc:
             delay = min(self._base * 2**self._failures, self._max)
             self._failures = min(self._failures + 1, 30)
             self._resume = now + delay
             log.warning("label scan failed, retrying in %.1fs: %s", delay, exc)
-            return scanned
+            return None
         self._failures = 0
-        return scanned or external
+        return scanned
 
 
 async def _deliver(
