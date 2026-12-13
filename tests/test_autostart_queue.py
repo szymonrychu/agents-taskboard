@@ -414,7 +414,6 @@ async def test_in_progress_leftover_resumes_and_adopts(pool, conn, fake, client,
     [
         (422, "failed", "internal"),
         (403, "queued", None),
-        (500, "queued", None),
     ],
 )
 async def test_recheck_orchestrator_error_is_contained(

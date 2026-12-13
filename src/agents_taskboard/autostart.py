@@ -378,13 +378,11 @@ async def _dispatch_rechecked(
     if start.session_id is None:
         try:
             skipped = await _skip_for_live_owner(pool, client, start)
-        except OrchestratorError as exc:
-            if exc.status == 422:
+        except (OrchestratorError, OrchestratorUnavailable) as exc:
+            if isinstance(exc, OrchestratorError) and exc.status == 422:
                 async with pool.connection() as conn:
                     await _fail_rejected(conn, start, exc, "in_progress")
                 return True
-            return await _requeue_unavailable(pool, start, exc, backoff_base, backoff_max)
-        except OrchestratorUnavailable as exc:
             return await _requeue_unavailable(pool, start, exc, backoff_base, backoff_max)
         if skipped is not None:
             return skipped
