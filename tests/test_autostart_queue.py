@@ -11,13 +11,14 @@ from agents_common.orchestrator import OrchestratorClient
 
 from agents_taskboard.api.actors import Actor
 from agents_taskboard.autostart import (
+    _clear_task_assignee,
     run_queues,
     start_slug,
 )
 from agents_taskboard.db import spec_starts as repo
 from agents_taskboard.db.events import append_spec_event
 from agents_taskboard.db.project_settings import patch_settings
-from agents_taskboard.db.specs import spec_key
+from agents_taskboard.db.specs import clear_assignee, spec_key
 from agents_taskboard.db.steps import in_progress_specs, release_in_progress
 from agents_taskboard.notifier import run_notifier
 from agents_taskboard.usage import UsageReading
@@ -864,9 +865,10 @@ def assignees(conn, spec_id, task_id) -> tuple:
     )
 
 
-def cleared_events(conn) -> list[tuple]:
+def clear_events(conn) -> list[tuple]:
     return conn.execute(
-        "SELECT spec_id, task_id, detail FROM events WHERE kind = 'assignee_cleared' ORDER BY id"
+        "SELECT spec_id, task_id, kind, detail FROM events"
+        " WHERE kind IN ('spec_updated', 'updated') ORDER BY id"
     ).fetchall()
 
 
@@ -877,8 +879,15 @@ async def test_ended_session_assignments_are_cleared(pool, conn, fake, client, o
     spec_id, task_id = await assigned_pair(pool, owner)
     assert await run(pool, client) is True
     assert assignees(conn, spec_id, task_id) == (None, None)
-    detail = {"session": owner, "reason": "session_ended"}
-    assert cleared_events(conn) == [(spec_id, None, detail), (None, task_id, detail)]
+    assert clear_events(conn) == [
+        (spec_id, None, "spec_updated", {"fields": ["assignee_session"], "by": "session_ended"}),
+        (None, task_id, "updated", {"fields": ["assignee_session"]}),
+    ]
+    assert conn.execute("SELECT version FROM tasks WHERE id = %s", (task_id,)).fetchone()[0] == 2
+    assert conn.execute(
+        "SELECT detail FROM hook_events WHERE task = %s AND kind = 'task_updated'",
+        (f"T-{task_id}",),
+    ).fetchall() == [("assignee",)]
     assert await run(pool, client) is False
 
 
@@ -887,15 +896,64 @@ async def test_live_session_assignments_are_kept(pool, conn, fake, client):
     spec_id, task_id = await assigned_pair(pool, owner)
     await run(pool, client)
     assert assignees(conn, spec_id, task_id) == (owner, owner)
-    assert cleared_events(conn) == []
+    assert clear_events(conn) == []
 
 
-@pytest.mark.parametrize("case", ["list_fails", "confirm_fails"])
+@pytest.mark.parametrize("case", ["list_fails", "confirm_fails", "empty_list"])
 async def test_unconfirmed_end_clears_no_assignment(pool, conn, fake, client, case):
+    if case != "empty_list":
+        add_session(fake, "a")
+    owner = str(uuid.uuid4())
+    spec_id, task_id = await assigned_pair(pool, owner)
+    if case != "empty_list":
+        fake.fail_next("list_sessions" if case == "list_fails" else "get_session", 503)
+    await run(pool, client)
+    assert assignees(conn, spec_id, task_id) == (owner, owner)
+    assert clear_events(conn) == []
+
+
+async def test_archived_spec_assignment_is_kept(pool, conn, fake, client):
     add_session(fake, "a")
     owner = str(uuid.uuid4())
     spec_id, task_id = await assigned_pair(pool, owner)
-    fake.fail_next("list_sessions" if case == "list_fails" else "get_session", 503)
+    conn.execute("UPDATE specs SET status = 'archived' WHERE id = %s", (spec_id,))
     await run(pool, client)
-    assert assignees(conn, spec_id, task_id) == (owner, owner)
-    assert cleared_events(conn) == []
+    assert assignees(conn, spec_id, task_id) == (owner, None)
+
+
+async def test_in_progress_spec_other_tasks_are_swept_but_its_step_is_left(
+    pool, conn, fake, client
+):
+    """The step of the dead owner stays with `_release_abandoned` (here it refuses: a live
+    session holds step 2); the gate task is swept."""
+    live = add_session(fake, "a")
+    owner = str(uuid.uuid4())
+    spec_id, step1, step2 = await working(pool, owner)
+    conn.execute(
+        "UPDATE tasks SET status = 'in_progress', assignee_session = %s WHERE id = %s",
+        (live, step2),
+    )
+    async with pool.connection() as c:
+        cur = await c.execute(
+            "INSERT INTO tasks (title, kind, status, created_by_kind, spec_id, project,"
+            " assignee_session) VALUES ('g', 'task', 'open', 'user', %s, 'a', %s) RETURNING id",
+            (spec_id, owner),
+        )
+        gate = (await cur.fetchone())[0]
+    await run(pool, client)
+    assert task_state(conn, gate) == ("open", None)
+    assert task_state(conn, step1) == ("in_progress", owner)
+    assert spec_state(conn, spec_id) == ("in_progress", None, owner)
+
+
+@pytest.mark.parametrize("kind", ["spec", "task"])
+async def test_clear_does_not_overwrite_a_reassigned_row(pool, conn, kind):
+    owner, other = str(uuid.uuid4()), str(uuid.uuid4())
+    spec_id, task_id = await assigned_pair(pool, other)  # reassigned after the snapshot
+    async with pool.connection() as c:
+        if kind == "spec":
+            assert not await clear_assignee(c, spec_id, owner)
+        else:
+            assert not await _clear_task_assignee(c, task_id, owner)
+    assert assignees(conn, spec_id, task_id) == (other, other)
+    assert clear_events(conn) == []

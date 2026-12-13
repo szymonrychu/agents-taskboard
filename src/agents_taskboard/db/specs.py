@@ -228,8 +228,8 @@ async def clear_assignee(conn: psycopg.AsyncConnection, spec_id: int, owner: str
     """Clear the spec assignee when it still names `owner` (a session that ended); True when
     this call cleared it."""
     cur = await conn.execute(
-        "UPDATE specs SET assignee_session = NULL, assignee_slug = NULL"
-        " WHERE id = %s AND assignee_session = %s",
+        "UPDATE specs SET assignee_session = NULL, assignee_slug = NULL,"
+        " version = version + 1, updated_at = now() WHERE id = %s AND assignee_session = %s",
         (spec_id, owner),
     )
     return cur.rowcount > 0

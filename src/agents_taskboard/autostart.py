@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import random
 from collections import Counter
 from datetime import UTC, datetime
 from typing import Protocol
@@ -35,12 +36,13 @@ from agents_taskboard.db.events import (
     notify_changed,
     notify_spec_changed,
 )
+from agents_taskboard.db.hook_events import enqueue_task_updated
 from agents_taskboard.db.project_settings import AutostartSettings, settings_for
 from agents_taskboard.db.spec_starts import SpecStart, SpecStartStore
 from agents_taskboard.db.specs import add_plain_comment as add_plain_spec_comment
 from agents_taskboard.db.specs import clear_assignee, spec_key, spec_owner
 from agents_taskboard.db.steps import gate_task_id, in_progress_specs, release_in_progress
-from agents_taskboard.db.tasks import add_comment
+from agents_taskboard.db.tasks import add_comment, task_key
 from agents_taskboard.usage import UsageReading, usage_gate
 
 log = logging.getLogger(__name__)
@@ -578,8 +580,9 @@ MAX_ENDED_CONFIRMS = 20  # distinct sessions confirmed per pass; the rest wait f
 
 async def _assigned(conn) -> dict[str, tuple[list[int], list[int]]]:
     """Session id -> (spec ids, task ids) it is assignee of: specs not archived or deleted, tasks
-    open or in_progress. Specs working in_progress (also under a block) and their tasks are left
-    to `_release_abandoned`, which also reopens the steps."""
+    open or in_progress. Specs working in_progress (also under a block) and their in_progress
+    step tasks are left to `_release_abandoned`, which also reopens the steps; every other task
+    of those specs is swept here."""
     out: dict[str, tuple[list[int], list[int]]] = {}
     cur = await conn.execute(
         "SELECT assignee_session, id FROM specs WHERE assignee_session IS NOT NULL"
@@ -590,12 +593,41 @@ async def _assigned(conn) -> dict[str, tuple[list[int], list[int]]]:
         out.setdefault(sid, ([], []))[0].append(spec_id)
     cur = await conn.execute(
         "SELECT assignee_session, id FROM tasks WHERE assignee_session IS NOT NULL"
-        " AND status IN ('open', 'in_progress') AND NOT EXISTS (SELECT 1 FROM specs s"
-        " WHERE s.id = tasks.spec_id AND coalesce(s.previous_status, s.status) = 'in_progress')"
+        " AND status IN ('open', 'in_progress') AND NOT (step IS NOT NULL"
+        " AND status = 'in_progress' AND EXISTS (SELECT 1 FROM specs s"
+        " WHERE s.id = tasks.spec_id AND coalesce(s.previous_status, s.status) = 'in_progress'))"
     )
     for sid, task_id in await cur.fetchall():
         out.setdefault(sid, ([], []))[1].append(task_id)
     return out
+
+
+async def _clear_task_assignee(conn, task_id: int, session: str) -> bool:
+    """Clear a task assignee when it still names `session`, by the task write contract: version
+    bump, `updated` event, task-updated hook event, notify. True when this call cleared it."""
+    async with conn.transaction():
+        cur = await conn.execute(
+            "UPDATE tasks SET assignee_session = NULL, version = version + 1, updated_at = now()"
+            " WHERE id = %s AND assignee_session = %s AND status IN ('open', 'in_progress')"
+            " RETURNING project",
+            (task_id, session),
+        )
+        row = await cur.fetchone()
+        if row is None:
+            return False
+        await append_event(
+            conn, task_id, SESSION_ENDED_ACTOR, "updated", {"fields": ["assignee_session"]}
+        )
+        await enqueue_task_updated(
+            conn,
+            SESSION_ENDED_ACTOR.kind,
+            SESSION_ENDED_ACTOR.session_id,
+            row[0],
+            task_key(task_id),
+            {"assignee_session"},
+        )
+    await notify_changed(conn, task_id)
+    return True
 
 
 async def _clear_ended(
@@ -604,37 +636,29 @@ async def _clear_ended(
     assigned: dict[str, tuple[list[int], list[int]]],
     alive: set[str],
 ) -> bool:
-    """Clear the assignee of specs and tasks held by a session that ended (S-372). Each session
-    missing from the live list is confirmed with `running_session` (at most MAX_ENDED_CONFIRMS per
-    pass); an error leaves that session's rows for the next pass. The UPDATEs are guarded by
-    the assignee, so a concurrent reassign is never overwritten."""
+    """Clear the assignee of specs and tasks held by a session that ended (S-372). A random
+    sample of at most MAX_ENDED_CONFIRMS of the sessions missing from the live list is confirmed
+    with `running_session` per pass (the sample keeps still-running sessions absent from the list
+    from starving the ended ones); an error leaves that session's rows for the next pass. The
+    UPDATEs are guarded by the assignee, so a concurrent reassign is never overwritten."""
     moved = False
-    for session in [s for s in assigned if s not in alive][:MAX_ENDED_CONFIRMS]:
+    missing = [s for s in assigned if s not in alive]
+    for session in random.sample(missing, min(len(missing), MAX_ENDED_CONFIRMS)):
         spec_ids, task_ids = assigned[session]
-        detail = {"session": session, "reason": "session_ended"}
         try:
             if await running_session(client, session) is not None:
                 continue
             async with pool.connection() as conn:
                 for spec_id in spec_ids:
                     if await clear_assignee(conn, spec_id, session):
+                        detail = {"fields": ["assignee_session"], "by": "session_ended"}
                         await append_spec_event(
-                            conn, spec_id, SESSION_ENDED_ACTOR, "assignee_cleared", detail
+                            conn, spec_id, SESSION_ENDED_ACTOR, "spec_updated", detail
                         )
                         await notify_spec_changed(conn, spec_id)
                         moved = True
                 for task_id in task_ids:
-                    cur = await conn.execute(
-                        "UPDATE tasks SET assignee_session = NULL, updated_at = now()"
-                        " WHERE id = %s AND assignee_session = %s"
-                        " AND status IN ('open', 'in_progress')",
-                        (task_id, session),
-                    )
-                    if cur.rowcount:
-                        await append_event(
-                            conn, task_id, SESSION_ENDED_ACTOR, "assignee_cleared", detail
-                        )
-                        await notify_changed(conn, task_id)
+                    if await _clear_task_assignee(conn, task_id, session):
                         moved = True
         except Exception:
             log.exception("clearing the assignments of ended session %s failed", session)
