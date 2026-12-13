@@ -272,3 +272,19 @@ async def test_rejected_attach_fails_the_start(pool, conn, fake, client):
     assert row(conn, start_id)[0] == "failed"
     (detail,) = events(conn, spec_id, "implementation_trigger_failed")
     assert detail["start_id"] == start_id
+
+
+async def test_live_step_task_assignee_is_nudged_and_skip_recorded(pool, conn, fake, client):
+    worker = add_session(fake)
+    spec_id, start_id = await new_start(pool, "a", None)
+    conn.execute(
+        "INSERT INTO tasks (title, kind, status, created_by_kind, spec_id, step, assignee_session)"
+        " VALUES ('work', 'task', 'in_progress', 'user', %s, 1, %s)",
+        (spec_id, worker),
+    )
+    assert await run(pool, client) is True
+    assert fake.sessions[worker]["spec_key"] == spec_key(spec_id)
+    assert row(conn, start_id)[:2] == ("handled", "nudged")
+    assert events(conn, spec_id, "implementation_skipped") == [
+        {"reason": "live_owner", "session": worker}
+    ]

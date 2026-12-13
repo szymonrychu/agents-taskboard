@@ -58,13 +58,19 @@ class UsageSource(Protocol):
 
 async def _candidates(conn, start: SpecStart, spec: dict) -> list[str]:
     """Every session that may already work on the spec (S-140 Q9), most specific first: the
-    spec's assignee, its creator, its gate task's assignee, the start's asking session and the
-    session of its last started start."""
+    spec's assignee, its creator, its gate task's assignee, its step tasks' assignees, the start's
+    asking session and the session of its last started start."""
     gate = await gate_task_id(conn, start.spec_id)
     gate_assignee = None
     if gate is not None:
         cur = await conn.execute("SELECT assignee_session FROM tasks WHERE id = %s", (gate,))
         gate_assignee = (await cur.fetchone())[0]
+    cur = await conn.execute(
+        "SELECT DISTINCT assignee_session FROM tasks WHERE spec_id = %s AND step IS NOT NULL"
+        " AND status <> 'dropped' AND assignee_session IS NOT NULL",
+        (start.spec_id,),
+    )
+    step_assignees = [r[0] for r in await cur.fetchall()]
     cur = await conn.execute(
         "SELECT session_id FROM spec_starts WHERE spec_id = %s AND session_id IS NOT NULL"
         " ORDER BY ordinal DESC LIMIT 1",
@@ -75,6 +81,7 @@ async def _candidates(conn, start: SpecStart, spec: dict) -> list[str]:
         spec["assignee_session"],
         spec["created_by_session"],
         gate_assignee,
+        *sorted(step_assignees),
         start.owner_session,
         last[0] if last else None,
     )
@@ -82,18 +89,21 @@ async def _candidates(conn, start: SpecStart, spec: dict) -> list[str]:
 
 
 async def live_spec_session(
-    client: OrchestratorClient, spec_id: int, candidates: list[str]
+    client: OrchestratorClient, spec_id: int, candidates: list[str], own_slug: str | None = None
 ) -> str | None:
     """The first live (desired active) candidate, else a live session named
-    `spec-s-<id>-impl-*`; None when no session works on the spec. The orchestrator has no
-    filter by slug prefix, so the prefix check reads the whole session list (one call)."""
+    `spec-s-<id>-impl-*` other than `own_slug` (a start's own crash-leftover session is not an
+    owner); None when no session works on the spec. The orchestrator has no filter by slug
+    prefix, so the prefix check reads the whole session list (one call)."""
     for session_id in candidates:
         if await running_session(client, session_id) is not None:
             return session_id
-    return live_in(await client.list_sessions(), spec_id, [])
+    return live_in(await client.list_sessions(), spec_id, [], own_slug)
 
 
-def live_in(sessions: list[Session], spec_id: int, candidates: list[str]) -> str | None:
+def live_in(
+    sessions: list[Session], spec_id: int, candidates: list[str], own_slug: str | None = None
+) -> str | None:
     """`live_spec_session` over an already fetched session list: the first desired-active
     candidate, else a desired-active `spec-s-<id>-impl-*` session, else None."""
     alive = {str(s.id): s for s in sessions if s.desired == "active"}
@@ -101,7 +111,9 @@ def live_in(sessions: list[Session], spec_id: int, candidates: list[str]) -> str
         if session_id in alive:
             return session_id
     prefix = f"spec-s-{spec_id}-impl-"
-    return next((sid for sid, s in alive.items() if s.slug.startswith(prefix)), None)
+    return next(
+        (sid for sid, s in alive.items() if s.slug.startswith(prefix) and s.slug != own_slug), None
+    )
 
 
 async def _attach(client: OrchestratorClient, session_id: str, start: SpecStart) -> int | None:
@@ -176,14 +188,26 @@ async def handle_new(
     return False
 
 
+async def _skipped_live_owner(conn, start: SpecStart, owner: str | None) -> None:
+    """Spec event: the start created no session because a live owner works on the spec."""
+    detail = {"reason": "live_owner", "session": owner}
+    await append_spec_event(conn, start.spec_id, AUTOSTART_ACTOR, "implementation_skipped", detail)
+
+
+async def _record_nudged(conn, start: SpecStart, owner: str | None) -> None:
+    """Spec events of a start a live session took: triggered (nudged) and skipped (live owner)."""
+    detail = {"start_id": start.id, "mode": "nudged", "session_id": owner}
+    await append_spec_event(
+        conn, start.spec_id, AUTOSTART_ACTOR, "implementation_triggered", detail
+    )
+    await _skipped_live_owner(conn, start, owner)
+
+
 async def _settle_new(conn, start: SpecStart, owner: str | None, nudged: object) -> None:
     """Record a `new` start as nudged (a live session took it) or queue it."""
     if nudged is not None:
         if await spec_starts.mark_nudged(conn, start.id, owner, str(nudged)):
-            detail = {"start_id": start.id, "mode": "nudged", "session_id": owner}
-            await append_spec_event(
-                conn, start.spec_id, AUTOSTART_ACTOR, "implementation_triggered", detail
-            )
+            await _record_nudged(conn, start, owner)
     else:
         position = await spec_starts.enqueue(conn, start.id, start.owner_session or owner)
         detail = {"start_id": start.id, "project": start.project, "position": position}
@@ -296,13 +320,7 @@ async def _dispatch_start(  # noqa: PLR0911
             await _trigger_failed(conn, start, error)
         return True
     except OrchestratorUnavailable as exc:
-        log.warning("spec start %s: orchestrator failed, will retry: %s", start.id, exc)
-        async with pool.connection() as conn:
-            moved = await spec_starts.requeue_head(conn, start.id, "orchestrator_unavailable", now)
-            if moved:
-                await spec_starts.retry_later(conn, start.id, "queued", backoff_base, backoff_max)
-            await notify_spec_changed(conn, start.spec_id)
-        return moved
+        return await _requeue_unavailable(pool, start, exc, backoff_base, backoff_max)
     if not await store.finish(start.id, "handled", None):
         return False
     async with pool.connection() as conn:
@@ -319,6 +337,87 @@ async def _dispatch_start(  # noqa: PLR0911
     return True
 
 
+async def _requeue_unavailable(
+    pool: AsyncConnectionPool,
+    start: SpecStart,
+    exc: Exception,
+    backoff_base: float,
+    backoff_max: float,
+) -> bool:
+    """The orchestrator failed: put the start back at the queue head and retry later."""
+    log.warning("spec start %s: orchestrator failed, will retry: %s", start.id, exc)
+    async with pool.connection() as conn:
+        moved = await spec_starts.requeue_head(
+            conn, start.id, "orchestrator_unavailable", datetime.now(UTC)
+        )
+        if moved:
+            await spec_starts.retry_later(conn, start.id, "queued", backoff_base, backoff_max)
+        await notify_spec_changed(conn, start.spec_id)
+    return moved
+
+
+async def _dispatch_rechecked(
+    pool: AsyncConnectionPool,
+    client: OrchestratorClient,
+    start: SpecStart,
+    backoff_base: float,
+    backoff_max: float,
+) -> bool:
+    """`_dispatch_start` after a live-owner recheck for a start with no session yet: a spec
+    that gained a live owner creates no session, the owner is attached and notified instead;
+    an unreachable orchestrator requeues the start rather than risk a duplicate."""
+    if start.session_id is None:
+        try:
+            skipped = await _skip_for_live_owner(pool, client, start)
+        except OrchestratorUnavailable as exc:
+            return await _requeue_unavailable(pool, start, exc, backoff_base, backoff_max)
+        if skipped is not None:
+            return skipped
+    return await _dispatch_start(pool, client, start, backoff_base, backoff_max)
+
+
+async def _skip_for_live_owner(
+    pool: AsyncConnectionPool, client: OrchestratorClient, start: SpecStart
+) -> bool | None:
+    """Attach a live owner of the start's spec instead of creating a session: the settled
+    result of `_settle_skipped`, or None when nobody live works on the spec (or the owner is
+    gone), so the caller creates the session."""
+    owner = await _live_owner(pool, client, start)
+    if owner is None:
+        return None
+    nudged = await _attach(client, owner, start)
+    if nudged is None:
+        return None
+    return await _settle_skipped(pool, start, owner, nudged)
+
+
+async def _live_owner(
+    pool: AsyncConnectionPool, client: OrchestratorClient, start: SpecStart
+) -> str | None:
+    """The live session already working on the start's spec, or None."""
+    async with pool.connection() as conn:
+        cur = await conn.cursor(row_factory=dict_row).execute(
+            "SELECT assignee_session, created_by_session FROM specs WHERE id = %s",
+            (start.spec_id,),
+        )
+        spec = await cur.fetchone()
+        candidates = await _candidates(conn, start, spec)
+    return await live_spec_session(client, start.spec_id, candidates, start.slug)
+
+
+async def _settle_skipped(
+    pool: AsyncConnectionPool, start: SpecStart, owner: str, message_id: object
+) -> bool:
+    """Close an `in_progress` start whose spec has a live owner: handled as nudged, with an
+    `implementation_skipped` event; True unless a concurrent writer already moved the row."""
+    async with pool.connection() as conn:
+        if not await spec_starts.mark_nudged(conn, start.id, owner, str(message_id), "in_progress"):
+            return False
+        await _record_nudged(conn, start, owner)
+        await notify_spec_changed(conn, start.spec_id)
+    return True
+
+
 async def resume_in_progress(
     pool: AsyncConnectionPool,
     client: OrchestratorClient,
@@ -331,7 +430,7 @@ async def resume_in_progress(
         rows = await spec_starts.in_progress(conn)
     changed = False
     for start in rows:
-        if await _dispatch_start(pool, client, start, backoff_base, backoff_max):
+        if await _dispatch_rechecked(pool, client, start, backoff_base, backoff_max):
             changed = True
     return changed
 
@@ -419,7 +518,7 @@ async def _serve_project(  # noqa: C901, PLR0911
         if not await spec_starts.begin_start(conn, head.id, slug, preset):
             return False
     started = dataclasses.replace(current, status="in_progress", slug=slug, preset_id=preset)
-    return await _dispatch_start(pool, client, started, backoff_base, backoff_max)
+    return await _dispatch_rechecked(pool, client, started, backoff_base, backoff_max)
 
 
 async def _requeue_orphaned(
