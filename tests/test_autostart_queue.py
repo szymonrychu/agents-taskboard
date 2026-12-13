@@ -781,3 +781,19 @@ async def test_release_after_stale_snapshot_changes_nothing(pool, conn, change):
     assert spec_state(conn, spec_id)[:2] == ("in_progress", None)
     assert task_state(conn, claimed) == ("in_progress", owner)
     assert spec_starts_of(conn, spec_id) == []
+
+
+async def test_queued_start_whose_spec_gained_a_live_owner_creates_no_session(
+    pool, conn, fake, client, preset
+):
+    spec_id, a, _ = await queued(pool, "a", preset)
+    await configure(pool, "a", 5, 90)
+    owner = add_session(fake, "a")
+    conn.execute("UPDATE specs SET assignee_session = %s WHERE id = %s", (owner, spec_id))
+    assert await run(pool, client) is True
+    assert created(fake) == []
+    assert fake.sessions[owner]["spec_key"] == spec_key(spec_id)
+    assert row(conn, a)[:2] == ("handled", "nudged")
+    assert events(conn, spec_id, "implementation_skipped") == [
+        {"reason": "live_owner", "session": owner}
+    ]

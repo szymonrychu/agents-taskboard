@@ -202,13 +202,17 @@ async def claim_new(conn: psycopg.AsyncConnection) -> SpecStart | None:
 
 
 async def mark_nudged(
-    conn: psycopg.AsyncConnection, start_id: int, owner_session: str, message_id: str
+    conn: psycopg.AsyncConnection,
+    start_id: int,
+    owner_session: str,
+    message_id: str,
+    from_status: str = "new",
 ) -> bool:
     cur = await conn.execute(
         "UPDATE spec_starts SET status = 'handled', mode = 'nudged', owner_session = %s,"
         " message_id = %s, hold_reason = NULL, finished_at = now(), updated_at = now()"
-        " WHERE id = %s AND status = 'new'",
-        (owner_session, message_id, start_id),
+        " WHERE id = %s AND status = %s",
+        (owner_session, message_id, start_id, from_status),
     )
     return cur.rowcount == 1
 
